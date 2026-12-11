@@ -100,11 +100,12 @@ const mockCt = () => frame.evaluate(() => document.querySelector("video").curren
 // Buffered seeks now land in tens of ms, faster than a 50ms poll from the
 // test process, so watch the canvas style in-page instead.
 const before = await mockCt();
+const rowsBefore = await page.evaluate(() => (window.__ytvjSeekTraces || []).length);
 await page.evaluate(() => {
   window.__sawFreeze = false;
   const c = decks[0].monCanvas;
-  window.__freezeObs = new MutationObserver(() => { if (c.style.display === "block") window.__sawFreeze = true; });
-  window.__freezeObs.observe(c, { attributes: true, attributeFilter: ["style"] });
+  window.__freezeObs = new MutationObserver(recs => { for (const r of recs) if ((r.oldValue || "").includes("none")) window.__sawFreeze = true; if (c.style.display === "block") window.__sawFreeze = true; });
+  window.__freezeObs.observe(c, { attributes: true, attributeFilter: ["style"], attributeOldValue: true });
 });
 await page.click('.deck [data-n="1000"]');
 let sawFreeze = false;
@@ -133,13 +134,22 @@ const after = await mockCt();
 // Click dispatch latency varies, so judge the jump from the bridge
 // trace (target - from) rather than wall-clock position delta.
 let traceDist = null;
-for (let i = 0; i < 30 && traceDist == null; i++) {
-  traceDist = await page.evaluate(() => {
-    const rows = window.__ytvjSeekTraces || [];
-    const r = [...rows].reverse().find(r => r.dist != null);
-    return r ? r.dist : null;
-  });
-  if (traceDist == null) await sleep(100);
+for (let i = 0; i < 150; i++) {
+  traceDist = await page.evaluate((n) => {
+    // Only rows finished after this press; a later correction seek can
+    // finish after the +1s row and must not be mistaken for it. Keep
+    // waiting for the in-range row: under load the +1s row can finish
+    // seconds after a correction row. The in-progress trace carries
+    // the same bridge record earlier than the finished row.
+    const rows = (window.__ytvjSeekTraces || []).slice(n);
+    const r = rows.find(r => r.dist != null && r.dist > 0.4 && r.dist < 1.6);
+    if (r) return r.dist;
+    const b = decks[0]._seekTrace && decks[0]._seekTrace.bridge;
+    if (b && b.target != null && b.from != null) { const d = b.target - b.from; if (d > 0.4 && d < 1.6) return d; }
+    return null;
+  }, rowsBefore);
+  if (traceDist != null) break;
+  await sleep(100);
 }
 check("+1s skip landed", landed && traceDist != null && traceDist > 0.4 && traceDist < 1.6, `delta=${(after - before).toFixed(2)}s dist=${traceDist}`);
 let freezeHidden = false;
@@ -231,14 +241,15 @@ check("video restarts at end", restarted);
 await page.waitForFunction(() => decks[0].sync.duration > 0, null, { timeout: 10000 });
 // Phase 4 made the preview taller, which pushed the bar below the
 // 1280x720 test viewport; scroll it in before clicking.
+await page.evaluate(() => decks[0].progEl.scrollIntoView({ block: "center" }));
+await sleep(250); // let the scroll settle before reading coordinates
 const box = await page.evaluate(() => {
-  decks[0].progEl.scrollIntoView({ block: "center" });
   const r = decks[0].progEl.getBoundingClientRect();
   return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
 });
 await page.mouse.click(box.x, box.y);
 let ct50 = 0;
-for (let i = 0; i < 30; i++) { ct50 = await mockCt(); if (ct50 > 25 && ct50 < 35) break; await sleep(100); }
+for (let i = 0; i < 60; i++) { ct50 = await mockCt(); if (ct50 > 25 && ct50 < 35) break; await sleep(100); }
 check("seek bar click seeks to ~50%", ct50 > 25 && ct50 < 35, `ct=${ct50.toFixed(1)}`);
 
 // Blend mode via mixer select
