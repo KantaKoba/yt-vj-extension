@@ -118,8 +118,8 @@ function makeDeck(i) {
       if (tr && !tr.conv && !ds.seeking && Math.abs(ds.pos - ytvjExpected(d.sync, Date.now())) < 0.05) { tr.conv = ytvjNow(); seekTraceMaybeDone(d); }
     },
     onSeekStart: () => { const tr = seekTraceFor(d); if (tr && !tr.cover) tr.cover = ytvjNow(); monSeekFreeze(i); },
-    onSeekEnd: (sd, latencyMs) => {
-      const tr = d._seekTrace; if (tr && !tr.land) tr.land = ytvjNow();
+    onSeekEnd: (sd, latencyMs, via) => {
+      const tr = d._seekTrace; if (tr && !tr.land) { tr.land = ytvjNow(); tr.via = via; }
       monSeekUnfreeze(i);
       if (tr && !tr.unfreeze) { tr.unfreeze = ytvjNow(); seekTraceMaybeDone(d); }
       if (latencyMs) d._lastSeekMs = latencyMs;
@@ -945,7 +945,8 @@ function seekTraceFinish(d, incomplete) {
     snapDraw: b.snapDraw != null ? +b.snapDraw.toFixed(1) : null, snapEnc: b.snapEnc != null ? +b.snapEnc.toFixed(1) : null, snapKB: b.snapKB,
     set: r(b.set), seekingEv: r(b.seekingEv), seeked: r(b.seeked), seekedRs: b.seekedRs,
     frame: r(b.frame), framePresented: r(b.framePresented), frameErr: b.frameMedia != null ? +(b.frameMedia - b.target).toFixed(3) : null,
-    landReport: r(b.landReport), land: r(tr.land), unfreeze: r(tr.unfreeze), conv: r(tr.conv), mode: tr.bridge ? "seek" : "bend",
+    landReport: r(b.landReport), land: r(tr.land), unfreeze: r(tr.unfreeze), conv: r(tr.conv), mode: tr.bridge ? "seek" : "bend", via: tr.via || null,
+    lead: b.lead ? +b.lead.toFixed(3) : 0, micro: r(b.micro),
     snapRecv: r(tr.snapRecv), snapShown: r(tr.snapShown)
   };
   window.__ytvjSeekTraces.push(row);

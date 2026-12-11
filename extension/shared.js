@@ -233,6 +233,7 @@ function ytvjCreateEngine(opts) {
   player.onDomState = ds => { if (seekPending) syncNow(); if (opts.onDomState) opts.onDomState(ds); };
   const pauseDelayMs = opts.pauseDelayMs || 0;
   let endedLatch = false;
+  let coverSeq = null, landVia = null;
   let seekPending = false, lastSentSyncKey = null, lastSentSyncAt = 0, prevExp = null, lowReadySince = 0, lastAudioHealAt = 0, seekStartAt = 0, lastAudioForceAt = 0;
   let modAcc = 0, modCur = null, modLast = 0;
   let freezePos = null, transitioning = false, stuckSince = 0, retries = 0, loadAt = 0;
@@ -308,14 +309,25 @@ function ytvjCreateEngine(opts) {
       // when the target is buffered). If the bridge bends instead, the
       // video keeps moving, so the cover drops on its "bend" report.
       const jumped = (prevExp != null && Math.abs(exp - prevExp) > 0.5) || (ds && Math.abs(ds.pos - exp) > 1.0);
-      if ((jumped || (ds && ds.seeking)) && !seekPending) { seekPending = true; seekStartAt = now; if (onSeekStart) onSeekStart(sd); }
-      if (seekPending && ds && !ds.seeking && ds.readyState >= 2 && (Math.abs(ds.pos - exp) < 0.4 || ds.plan === "bend")) {
+      if ((jumped || (ds && ds.seeking)) && !seekPending) {
+        seekPending = true; seekStartAt = now;
+        // Bridge seeks after this cover started count toward release.
+        coverSeq = ds && ds.seekSeq != null ? ds.seekSeq - (ds.seeking ? 1 : 0) : null;
+        if (onSeekStart) onSeekStart(sd);
+      }
+      // Release on whichever comes first: the bridge saw the target
+      // frame presented (rVFC; may never fire for a hidden window), the
+      // position report is close enough, or the bridge is bending. The
+      // 6s safety release in the windows stays as the last resort.
+      const frameLanded = ds && coverSeq != null && ds.landedSeq > coverSeq && ds.landedSeq === ds.seekSeq && Math.abs(ds.pos - exp) < 0.5;
+      if (seekPending && ds && !ds.seeking && ds.readyState >= 2 && (frameLanded || Math.abs(ds.pos - exp) < 0.4 || ds.plan === "bend")) {
+        landVia = frameLanded ? "frame" : ds.plan === "bend" && Math.abs(ds.pos - exp) >= 0.4 ? "bend" : "pos";
         seekPending = false;
         // A seek can leave the player muted (YouTube re-runs its
         // playback start logic after buffering). Force audio on
         // landing so sound returns immediately, not seconds later.
         if (opts.healAudio) applyAudio(sd, true);
-        if (onSeekEnd) onSeekEnd(sd, seekStartAt ? now - seekStartAt : 0);
+        if (onSeekEnd) onSeekEnd(sd, seekStartAt ? now - seekStartAt : 0, landVia);
       }
       // Periodic audio insurance (audio owner only): re-assert the
       // audio state every 2s while playing. setVolume/unMute are

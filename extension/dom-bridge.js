@@ -18,6 +18,38 @@
   // by playbackRate, so a freeze cover raised on the skip is released
   // at once instead of hiding the glide until it converges.
   let plan = null;
+  // Seek bookkeeping shared with the parent: seekSeq counts seeks
+  // issued here, landedSeq is the last one whose target frame was
+  // actually presented (requestVideoFrameCallback), so the parent can
+  // drop the freeze cover on the first real frame.
+  let seekSeq = 0, landedSeq = 0;
+  // Lead-compensated seek, unbuffered targets only: the fetch takes
+  // fetchEwma ms while the shared clock moves on, so aim ahead by a
+  // conservative share of it and land on a frame that is already
+  // current (no catch-up bend, no chained re-seek on slow links).
+  // The landing is corrected by an immediate in-buffer micro seek:
+  // an overshoot instead of a 0.25x backward bend, and the undershoot
+  // the conservative share leaves (~0.2-0.3s) instead of a long bend.
+  const LEAD_SHARE = 0.7, LEAD_MAX_MS = 600, OVERSHOOT_TOL = 0.05, UNDERSHOOT_TOL = 0.1;
+  let fetchEwma = null, fetchPending = null, leadSeq = 0;
+  function seekVideo(target, origin) {
+    const seq = ++seekSeq, buffered = bufferedAt(target) >= 0;
+    video.currentTime = target;
+    lastSeekAt = Date.now();
+    lastSeekTarget = origin;
+    fetchPending = buffered ? null : { seq, at: T() };
+    if (video.requestVideoFrameCallback) {
+      const t0 = T();
+      const onFrame = (now, md) => {
+        if (seq !== seekSeq) return; // superseded by a newer seek
+        if (Math.abs(md.mediaTime - target) > 0.5) { if (T() - t0 < 6000) video.requestVideoFrameCallback(onFrame); return; }
+        landedSeq = seq;
+        lastReport = 0; // report the landing this frame
+      };
+      video.requestVideoFrameCallback(onFrame);
+    }
+    return seq;
+  }
   // Seek latency trace (measurement only). Timestamps are absolute
   // epoch ms (timeOrigin + now) so the parent can line them up with
   // its own press/landing/cover events across documents.
@@ -69,7 +101,7 @@
       pos: video.currentTime, paused: video.paused,
       readyState: video.readyState, duration: video.duration || 0,
       seeking: !!video.seeking, rate: video.playbackRate,
-      muted: !!video.muted, volume: video.volume, ended: !!video.ended, plan
+      muted: !!video.muted, volume: video.volume, ended: !!video.ended, plan, seekSeq, landedSeq
     }, extra || {}), "*");
   }
   // Frame snapshot for the parent's freeze cover. Captured here, in
@@ -122,7 +154,15 @@
     if (v && v !== video) {
       video = v;
       video.addEventListener("seeking", () => { if (trace && !trace.seekingEv) trace.seekingEv = T(); report(); });
-      video.addEventListener("seeked", () => { if (trace && !trace.seeked) { trace.seeked = T(); trace.seekedRs = video.readyState; } report(); });
+      video.addEventListener("seeked", () => {
+        if (fetchPending && fetchPending.seq === seekSeq) {
+          const ms = T() - fetchPending.at;
+          fetchEwma = fetchEwma == null ? ms : fetchEwma * 0.7 + ms * 0.3;
+          fetchPending = null;
+        }
+        if (trace && !trace.seeked) { trace.seeked = T(); trace.seekedRs = video.readyState; }
+        report();
+      });
       hello();
     }
   }
@@ -169,16 +209,26 @@
       if (video.seeking) {
         if (!seekingSince) seekingSince = now;
         else if (now - seekingSince > 2500 && video.readyState < 2) {
-          video.currentTime = exp; lastSeekAt = now; lastSeekTarget = exp; seekingSince = now;
+          seekVideo(exp, exp); seekingSince = now;
         }
       } else seekingSince = 0;
       if (sync.loopEnd > 0 && video.currentTime >= sync.loopEnd && now - lastSeekAt > 300 && !video.seeking) {
         sendSnap();
-        video.currentTime = sync.loopStart || 0;
-        lastSeekAt = now;
-        lastSeekTarget = sync.loopStart || 0;
+        seekVideo(sync.loopStart || 0, sync.loopStart || 0);
       } else if (!video.seeking) {
         const diff = exp - video.currentTime;
+        // Lead seek just landed off the clock: micro seek onto it now
+        // (the span is buffered) rather than bending there.
+        if (leadSeq && leadSeq === seekSeq && video.readyState >= 2) {
+          leadSeq = 0;
+          if ((diff < -OVERSHOOT_TOL || diff > UNDERSHOOT_TOL) && bufferedAt(exp) >= 0) {
+            if (trace) trace.micro = T();
+            sendSnap();
+            seekVideo(exp, exp);
+            report();
+            return;
+          }
+        }
         // Original youtube-vj thresholds: seek at >=1.0s diff, strong
         // rate bend below that (adjustment up to +-1.0, eased curve).
         // Exception: when the target is already buffered, a seek lands
@@ -189,12 +239,18 @@
           plan = "seek";
           const sameTarget = lastSeekTarget != null && Math.abs(exp - lastSeekTarget) < 0.05 && now - lastSeekAt < 2000;
           if (!sameTarget && now - lastSeekAt > 300 && video.readyState >= 2) {
-            const tr = traceStart(exp);
+            let target = exp, lead = 0;
+            if (fetchEwma != null && bufferedAt(exp) < 0) {
+              lead = Math.min(LEAD_MAX_MS, fetchEwma * LEAD_SHARE) / 1000 * (sync.rate || 1);
+              target = exp + lead;
+              if (sync.duration > 0) target = Math.min(target, sync.duration - 0.1);
+            }
+            const tr = traceStart(target);
+            tr.lead = lead;
             sendSnap(); // hold the press-moment frame over the seek
-            video.currentTime = exp;
+            const seq = seekVideo(target, exp);
+            leadSeq = lead > 0 ? seq : 0;
             traceSet(tr);
-            lastSeekAt = now;
-            lastSeekTarget = exp;
             report();
           }
         } else {
