@@ -50,8 +50,7 @@
   </div>
   <div id="mixer">
     <div id="mixerChannels"></div>
-    <div class="xfRow"><span class="xfSide">A</span><input type="range" id="xfader" min="0" max="100" value="50"><span class="xfSide">B</span></div>
-    <p class="mixHint">各デッキのフェーダー＝透明度。A/B割当で横フェーダーの左右に振り分け（T＝常時表示）。</p>
+    <p class="mixHint">レイヤー方式：上の行ほど上に重なる（DECK 1 が最下層）。フェーダー＝透明度、上のレイヤーが100%なら下は見えない。BYP＝一時的に出さない、SOLO＝そのレイヤーだけ出す。</p>
   </div>
 </div>
 <main>
@@ -73,7 +72,6 @@
       <tr><td>Space</td><td>対象デッキ（KEY表示）再生/停止</td></tr>
       <tr><td>S / F / V</td><td>SYNC切替 / TAP SYNC（位相） / TAP BPM（BPM測定）</td></tr>
       <tr><td>← →</td><td>±1秒スキップ（Shift+で±100ms、Alt+で±5秒）</td></tr>
-      <tr><td>Z / X</td><td>クロスフェーダー 左 / 右</td></tr>
       <tr><td>G</td><td>小節頭へ</td></tr>
       <tr><td>L</td><td>Loop 4→8→16拍→OFF</td></tr>
       <tr><td>B</td><td>ブラックアウト</td></tr>

@@ -27,13 +27,23 @@ function ytvjCaptionsOn(cmd) {
   cmd("setOption", ["captions", "track", { languageCode: "ja" }]);
   cmd("setOption", ["captions", "fontSize", 0]);
 }
+// Layer mixer (Resolume style): D1 is the bottom layer and D4 the top.
+// Each layer's opacity is its own fader; a 100% upper layer hides the
+// ones below through normal alpha-over. Bypass hides a layer while its
+// fader value is kept; solo shows that layer alone.
 function ytvjEffOpacity(mix, i) {
   if (!mix) return 0;
-  const ch = mix.ch[i] ?? 0;
-  const a = mix.assign[i] || "T";
-  const xf = mix.xf ?? 0.5;
-  const f = a === "A" ? (1 - xf) : a === "B" ? xf : 1;
-  return Math.max(0, Math.min(1, ch * f));
+  const v = mix.solo >= 0 ? (i === mix.solo ? mix.ch[i] ?? 0 : 0) : mix.bypass && mix.bypass[i] ? 0 : mix.ch[i] ?? 0;
+  return Math.max(0, Math.min(1, v));
+}
+// What each layer adds to the picture after the layers above cover it:
+// eff[i] * prod_{j>i} (1 - eff[j]). Exact for normal blending, an
+// approximation for the other modes.
+function ytvjLayerContrib(mix, n) {
+  const out = new Array(n).fill(0);
+  let cover = 1;
+  for (let i = n - 1; i >= 0; i--) { const e = ytvjEffOpacity(mix, i); out[i] = e * cover; cover *= 1 - e; }
+  return out;
 }
 function ytvjFxFilter(fx) {
   return `hue-rotate(${fx.hue}deg) saturate(${fx.sat}%)${fx.invert ? " invert(1)" : ""}${fx.mono ? " grayscale(1)" : ""}`;

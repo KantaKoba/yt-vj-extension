@@ -123,7 +123,7 @@ function applyState(s) {
     } catch (e) { /* one deck's error must never black out the whole output */ }
   });
   if (typeof s.activeDeck === "number") activeDeck = s.activeDeck;
-  applyMix(s.mix || { ch: decks.map((_, j) => (j === activeDeck ? 1 : 0)), assign: decks.map(() => "T"), xf: 0.5 });
+  applyMix(s.mix || { ch: decks.map((_, j) => (j === activeDeck ? 1 : 0)), bypass: decks.map(() => false), solo: -1 });
 }
 
 bc.onmessage = e => {

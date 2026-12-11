@@ -9,7 +9,7 @@ import path from "path";
 import { fileURLToPath } from "url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const extPath = path.resolve(here, "../extension");
+const extPath = path.resolve(process.env.EXT || path.join(here, "../extension"));
 const mockHtml = fs.readFileSync(path.join(here, "mock-embed.html"), "utf8");
 const manifest = JSON.parse(fs.readFileSync(path.join(extPath, "manifest.json"), "utf8"));
 
@@ -268,6 +268,88 @@ check("output freeze-frame hidden after landing",
 await outPage.screenshot({ path: path.join(here, "output.png") });
 await page.screenshot({ path: path.join(here, "console.png") });
 
+// ---- Phase 3.5: layer mixer ----
+// Faders and buttons are driven through the UI so refreshMix runs.
+const setLayers = (ch, bypass = [], solo = -1) => page.evaluate(([ch, bypass, solo]) => {
+  ch.forEach((v, i) => { const s = document.querySelector(`[data-mch="${i}"]`); if (s) { s.value = Math.round(v * 100); s.dispatchEvent(new Event("input")); } });
+  decks.forEach((_, i) => {
+    const b = document.querySelector(`[data-bypass="${i}"]`);
+    if (b && b.classList.contains("active") !== !!bypass[i]) b.click();
+  });
+  const cur = typeof mix.solo === "number" ? mix.solo : -1;
+  if (cur !== solo) { const b = document.querySelector(`[data-solo="${solo >= 0 ? solo : cur}"]`); if (b) b.click(); }
+}, [ch, bypass, solo]);
+const effs = () => page.evaluate(() => decks.map((_, i) => ytvjEffOpacity(mix, i)));
+check("no crossfader or A/B/T assign", await page.evaluate(() => !document.querySelector("#xfader") && !document.querySelector("[data-assign]")));
+check("mixer rows stack D4 to D1", await page.evaluate(() => [...document.querySelectorAll("#mixerChannels .mch")].map(r => r.querySelector("[data-mch]").dataset.mch).join("") === "3210"));
+check("bypass and solo buttons per layer", await page.evaluate(() => decks.every((_, i) => document.querySelector(`[data-bypass="${i}"]`) && document.querySelector(`[data-solo="${i}"]`))));
+await setLayers([1, 1, 0, 0]);
+let e = await effs();
+check("D1 and D2 both 100% (no crossfader dip)", e[0] === 1 && e[1] === 1, e.join(","));
+await setLayers([1, 1, 0, 0], [false, true]);
+e = await effs();
+check("bypass hides D2, fader value kept", e[1] === 0 && e[0] === 1 && await page.evaluate(() => mix.ch[1] === 1 && document.querySelector('[data-mchval="1"]').textContent === "0%"), e.join(","));
+await setLayers([1, 1, 0, 0], [false, false]);
+check("bypass off restores D2", (await effs())[1] === 1);
+await setLayers([1, 1, 0, 0], [], 0);
+e = await effs();
+check("solo D1 hides D2", e[0] === 1 && e[1] === 0, e.join(","));
+await page.evaluate(() => document.querySelector('[data-solo="1"]')?.click());
+e = await effs();
+check("solo switches to D2", e[0] === 0 && e[1] === 1 && await page.evaluate(() => document.querySelectorAll("#mixerChannels [data-solo].active").length === 1), e.join(","));
+await page.evaluate(() => document.querySelector('[data-solo="1"]')?.click());
+check("solo pressed again clears", await page.evaluate(() => mix.solo === -1) && (await effs()).slice(0, 2).join() === "1,1");
+// Occlusion on the preview pixels: solid red on D1, solid blue on D2.
+// The frames are set and drawn in one synchronous step so no bridge
+// frame can replace them in between.
+const pvCenter = async (d2) => {
+  await setLayers([1, d2, 0, 0]);
+  return page.evaluate(async () => {
+    const solid = async (c) => { const o = new OffscreenCanvas(64, 36), g = o.getContext("2d"); g.fillStyle = c; g.fillRect(0, 0, 64, 36); return createImageBitmap(o); };
+    const red = await solid("#ff0000"), blue = await solid("#0000ff");
+    const saved = decks.slice(0, 2).map(d => ({ id: d.sync.id, fx: d.fx, frozen: d._monFrozen }));
+    decks.slice(0, 2).forEach(d => { d.sync.id = d.sync.id || "pixeltest"; d.fx = { hue: 0, sat: 100, invert: false, mono: false, mirror: false, zoom: 1, blend: "normal", chromaK: 50 }; d._monFrozen = false; });
+    decks[0]._pvImg = red; decks[1]._pvImg = blue;
+    drawProgramPreview();
+    const cv = document.querySelector("#pvCanvas");
+    const px = [...cv.getContext("2d").getImageData(cv.width >> 1, cv.height >> 1, 1, 1).data];
+    decks.slice(0, 2).forEach((d, k) => { d.sync.id = saved[k].id; d.fx = saved[k].fx; d._monFrozen = saved[k].frozen; });
+    decks[1]._pvImg = null;
+    return px;
+  });
+};
+let px = await pvCenter(1);
+check("preview: D2 at 100% fully covers D1", px[2] > 240 && px[0] < 15, px.join(","));
+px = await pvCenter(0.5);
+check("preview: D2 at 50% mixes red and blue", Math.abs(px[0] - 128) < 30 && Math.abs(px[2] - 128) < 30 && px[1] < 15, px.join(","));
+// KEY target follows the largest visible contribution.
+await setLayers([1, 0.6, 0, 0]);
+check("KEY target D2 at 60%", await page.evaluate(() => activeDeck === 1 && decks[1].el.classList.contains("kbd-target")));
+await setLayers([1, 0.3, 0, 0]);
+check("KEY target D1 at 30%", await page.evaluate(() => activeDeck === 0 && decks[0].el.classList.contains("kbd-target")));
+// Output: slot opacity follows the effective opacity.
+const outOp = async (want) => {
+  let got = null;
+  for (let i = 0; i < 20; i++) {
+    got = await outPage.evaluate(() => decks.slice(0, 2).map(d => d.slot.style.opacity + "/" + d.slot.style.visibility).join(" "));
+    if (got === want) break;
+    await sleep(100);
+  }
+  return got;
+};
+await setLayers([1, 0.6, 0, 0]);
+let op = await outOp("1/visible 0.6/visible");
+check("output slots follow layer opacity", op === "1/visible 0.6/visible", op);
+await setLayers([1, 0.6, 0, 0], [false, true]);
+op = await outOp("1/visible 0/hidden");
+check("output hides a bypassed layer", op === "1/visible 0/hidden", op);
+await setLayers([1, 0.6, 0, 0], [false, false], 1);
+op = await outOp("0/hidden 0.6/visible");
+check("output shows the solo layer only", op === "0/hidden 0.6/visible", op);
+await setLayers([1, 0, 0, 0], [false, false], -1);
+// One key at a time: Z then X would cancel out on the old crossfader.
+check("Z/X keys do nothing", await page.evaluate(() => ["z", "x"].every(k => { const before = JSON.stringify(mix); document.dispatchEvent(new KeyboardEvent("keydown", { key: k })); return JSON.stringify(mix) === before; })));
+
 // ---- Phase 2.5 ----
 // FALLBACK removed; deck label only on the preview, never the output.
 check("FALLBACK removed", await page.evaluate(() => !document.querySelector("#fallbackBtn")) && await outPage.evaluate(() => !document.querySelector("#stageFallback")));
@@ -283,7 +365,9 @@ check("FX and captions folded", await page.evaluate(() => {
 check("diagnostics folded", await page.evaluate(() => !!decks[0].statusEl.closest("details") && !!decks[0].el.querySelector('[data-act="reloadmon"]').closest("details")));
 check("LIPSYNC calibration and UI crop in details", await page.evaluate(() => !!document.querySelector("#lsCalib").closest("#advMenu") && !!document.querySelector("#cropBtn").closest("#advMenu")));
 // Key help matches the code.
-check("key help lists arrows and Z/X", await page.evaluate(() => { const t = document.querySelector("#keyHelp").textContent; return t.includes("±1秒") && t.includes("Z / X"); }));
+// Phase 3.5 replaced this check: Z/X (crossfader) are gone with the
+// crossfader, so the help must list the arrows and no longer Z/X.
+check("key help lists arrows, no Z/X", await page.evaluate(() => { const t = document.querySelector("#keyHelp").textContent; return t.includes("±1秒") && !t.includes("Z / X"); }));
 // Keyboard target mark follows 1-4.
 check("keyboard target marked", await page.evaluate(() => decks[0].el.classList.contains("kbd-target")));
 await page.keyboard.press("2");

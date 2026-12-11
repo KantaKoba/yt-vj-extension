@@ -30,16 +30,14 @@ main{padding:12px}
 #previewShield{position:absolute;inset:0;z-index:5}
 #previewLabel{position:absolute;left:8px;bottom:6px;z-index:6;font-family:var(--mono);font-weight:800;font-size:12px;color:var(--lime);text-shadow:0 1px 3px #000}
 #mixer{flex:1;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 14px}
-#mixerChannels{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
-.mch{display:flex;flex-direction:column;gap:4px;align-items:stretch}
-.mch .mchName{font-family:var(--mono);font-weight:800;font-size:13px;text-align:center}
+#mixerChannels{display:flex;flex-direction:column;gap:6px}
+.mch{display:grid;grid-template-columns:72px minmax(80px,1fr) 44px minmax(90px,130px) 70px auto auto;gap:8px;align-items:center}
+.mch .mchName{font-family:var(--mono);font-weight:800;font-size:13px}
 .mch input[type=range]{width:100%}
-.mch .mchVal{font-family:var(--mono);font-size:12px;color:var(--cyan);text-align:center}
-.mch .assignRow{display:flex;gap:4px;justify-content:center}
-.mch .assignRow button{min-height:28px;padding:3px 8px;font-size:12px}
-.xfRow{display:flex;gap:10px;align-items:center;margin-top:10px}
-.xfRow input[type=range]{flex:1;height:28px}
-.xfSide{font-family:var(--mono);font-weight:800;font-size:18px;color:var(--cyan)}
+.mch .mchVal{font-family:var(--mono);font-size:12px;color:var(--cyan);text-align:right}
+.mch button{min-height:28px;padding:3px 8px;font-size:12px;font-family:var(--mono);font-weight:800}
+.mch [data-bypass].active{background:#ff2a4d;border-color:#ff2a4d;color:#000}
+@media(max-width:720px){.mch{grid-template-columns:60px 1fr 40px;row-gap:4px}}
 .mixHint{font-size:12px;color:var(--muted);margin:6px 0 0}
 .sec-label{font-family:var(--dot);font-size:15px;color:var(--muted);margin:0 0 6px}
 #takeBar{display:flex;gap:8px;margin:8px 0 12px}
@@ -108,7 +106,6 @@ input[type=range]{accent-color:var(--lime);width:76px}
 /* Monitor seek freeze-frame */
 .monFreeze{position:absolute;inset:0;width:100%;height:100%;background:#000}
 /* Blend controls in mixer channels */
-.blendRow{display:flex;gap:4px;margin-top:4px;align-items:center}
 .blendSel{appearance:none;-webkit-appearance:none;background:#0d0d14 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='5'%3E%3Cpath d='M0 0l4 5 4-5z' fill='%23c8ff00'/%3E%3C/svg%3E") no-repeat right 6px center;border:1px solid #3a3a4a;border-radius:4px;color:#e8e8f0;font-family:'DotGothic16',sans-serif;font-size:12px;padding:3px 18px 3px 6px;cursor:pointer;flex:1;min-width:0}
 .blendSel:hover{border-color:#c8ff00}
 .blendSel:focus{outline:none;border-color:#c8ff00;box-shadow:0 0 4px rgba(200,255,0,.5)}

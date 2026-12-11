@@ -15,11 +15,15 @@ if (typeof chrome === "undefined" || !chrome.storage) {
 const COLORS = ["#c8ff00", "#00e5ff", "#ff7a00", "#ff2a4d"];
 const decks = [];
 let activeDeck = 0, targetBpm = 174, history = [];
-const mix = { ch: [1, 0, 0, 0], assign: ["T", "T", "T", "T"], xf: 0.5 };
+const mix = { ch: [1, 0, 0, 0], bypass: [false, false, false, false], solo: -1 };
 let previewOn = true;
+// KEY target: the layer that contributes most to the picture once the
+// layers above have covered it; a tie goes to the upper layer. With
+// nothing visible it stays on D1.
 function maxEffDeck() {
-  let best = 0, bv = -1;
-  decks.forEach((d, i) => { const v = ytvjEffOpacity(mix, i); if (v > bv) { bv = v; best = i; } });
+  const c = ytvjLayerContrib(mix, decks.length);
+  let best = 0, bv = 0;
+  for (let i = c.length - 1; i >= 0; i--) if (c[i] > bv) { bv = c[i]; best = i; }
   return best;
 }
 // showLabel: the deck label is drawn on the PROGRAM preview only, never
@@ -458,13 +462,15 @@ function syncMixerUI() {
   decks.forEach((d, i) => {
     const s = document.querySelector(`[data-mch="${i}"]`);
     if (s) s.value = Math.round(mix.ch[i] * 100);
-    document.querySelectorAll(`[data-assign="${i}"]`).forEach((b) => b.classList.toggle("active", b.dataset.assignVal === mix.assign[i]));
+    const bp = document.querySelector(`[data-bypass="${i}"]`);
+    if (bp) bp.classList.toggle("active", !!mix.bypass[i]);
+    const so = document.querySelector(`[data-solo="${i}"]`);
+    if (so) so.classList.toggle("active", mix.solo === i);
     const bs = document.querySelector(`[data-blend="${i}"]`);
     if (bs) bs.value = d.fx.blend;
     const cs = document.querySelector(`[data-chroma="${i}"]`);
     if (cs) cs.value = d.fx.chromaK;
   });
-  const xf = $("#xfader"); if (xf) xf.value = Math.round(mix.xf * 100);
 }
 const BLEND_OPTIONS = [
   ["normal", "通常"], ["screen", "スクリーン"], ["multiply", "乗算"],
@@ -473,21 +479,17 @@ const BLEND_OPTIONS = [
 ];
 function buildMixer() {
   const wrap = $("#mixerChannels");
+  // Rows read as a stack: the top layer (highest deck) first.
   wrap.innerHTML = decks.map((d, i) => `
-    <div class="mch">
+    <div class="mch" data-layer="${i}">
       <div class="mchName" style="color:${COLORS[i]}">DECK ${i + 1}</div>
-      <input type="range" min="0" max="100" value="${Math.round(mix.ch[i] * 100)}" data-mch="${i}">
+      <input type="range" min="0" max="100" value="${Math.round(mix.ch[i] * 100)}" data-mch="${i}" title="透明度">
       <div class="mchVal" data-mchval="${i}">0%</div>
-      <div class="assignRow">
-        <button data-assign="${i}" data-assign-val="A">A</button>
-        <button data-assign="${i}" data-assign-val="T">T</button>
-        <button data-assign="${i}" data-assign-val="B">B</button>
-      </div>
-      <div class="blendRow">
-        <select class="blendSel" data-blend="${i}" title="合成モード">${BLEND_OPTIONS.map(([v, l]) => `<option value="${v}"${d.fx.blend === v ? " selected" : ""}>${l}</option>`).join("")}</select>
-        <input type="range" class="chromaRange" data-chroma="${i}" min="0" max="100" value="${d.fx.chromaK}" title="クロマキーの強さ">
-      </div>
-    </div>`).join("");
+      <select class="blendSel" data-blend="${i}" title="合成モード">${BLEND_OPTIONS.map(([v, l]) => `<option value="${v}"${d.fx.blend === v ? " selected" : ""}>${l}</option>`).join("")}</select>
+      <input type="range" class="chromaRange" data-chroma="${i}" min="0" max="100" value="${d.fx.chromaK}" title="クロマキーの強さ">
+      <button data-bypass="${i}" title="このレイヤーを出さない（フェーダー値は保持）">BYP</button>
+      <button data-solo="${i}" title="このレイヤーだけを出す（もう一度押すと解除）">SOLO</button>
+    </div>`).reverse().join("");
   wrap.querySelectorAll("[data-mch]").forEach((s) => {
     s.oninput = () => { mix.ch[+s.dataset.mch] = +s.value / 100; refreshMix(); };
   });
@@ -497,10 +499,12 @@ function buildMixer() {
   wrap.querySelectorAll("[data-chroma]").forEach((s) => {
     s.oninput = () => { decks[+s.dataset.chroma].fx.chromaK = +s.value; applyFx(+s.dataset.chroma); };
   });
-  wrap.querySelectorAll("[data-assign]").forEach((b) => {
-    b.onclick = () => { mix.assign[+b.dataset.assign] = b.dataset.assignVal; syncMixerUI(); refreshMix(); };
+  wrap.querySelectorAll("[data-bypass]").forEach((b) => {
+    b.onclick = () => { const j = +b.dataset.bypass; mix.bypass[j] = !mix.bypass[j]; syncMixerUI(); refreshMix(); };
   });
-  $("#xfader").oninput = (e) => { mix.xf = +e.target.value / 100; refreshMix(); };
+  wrap.querySelectorAll("[data-solo]").forEach((b) => {
+    b.onclick = () => { const j = +b.dataset.solo; mix.solo = mix.solo === j ? -1 : j; syncMixerUI(); refreshMix(); };
+  });
   syncMixerUI();
 }
 function addDeck() {
@@ -809,8 +813,6 @@ document.addEventListener("keydown", e => {
   else if (e.key.toLowerCase() === "g") barAlign(i);
   else if (e.key.toLowerCase() === "m") toggleMute(i);
   else if (e.key.toLowerCase() === "t") $("#tapBtn").click();
-  else if (e.key.toLowerCase() === "z") { mix.xf = Math.max(0, mix.xf - 0.05); syncMixerUI(); refreshMix(); }
-  else if (e.key.toLowerCase() === "x") { mix.xf = Math.min(1, mix.xf + 0.05); syncMixerUI(); refreshMix(); }
   else if (e.key.toLowerCase() === "h") $("#historyDrawer").classList.toggle("open");
   else if (e.key.toLowerCase() === "l") { const seq = [4, 8, 16, 0]; const cur = decks[i].sync.loop ? decks[i].sync.loop.beats : 0; setLoop(i, seq[(seq.indexOf(cur) + 1) % seq.length]); }
   else if (e.key === "?") $("#keyHelp").classList.toggle("open");
