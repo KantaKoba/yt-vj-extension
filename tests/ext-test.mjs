@@ -222,6 +222,16 @@ check("bridge snapshot received", snapOk, await page.evaluate(() => JSON.stringi
   try { c.getContext("2d").drawImage(v, 0, 0, 320, 180); return { vw: v.videoWidth, rs: v.readyState, len: c.toDataURL("image/jpeg", 0.7).length }; }
   catch (e) { return { vw: v.videoWidth, rs: v.readyState, err: String(e) }; }
 })));
+// With bridge frames covering every loaded deck, the tab-capture
+// fallback stream must be stopped in both windows (it costs GPU/CPU).
+let consoleCapOff = false, outputCapOff = false;
+for (let i = 0; i < 30 && !(consoleCapOff && outputCapOff); i++) {
+  consoleCapOff = await page.evaluate(() => !!decks[0]._snapImg && !monSnapStream);
+  outputCapOff = await outPageEarly.evaluate(() => !!decks[0]._snapImg && !snapStream);
+  if (!(consoleCapOff && outputCapOff)) await sleep(200);
+}
+check("tab capture stopped once bridge frames exist (console)", consoleCapOff);
+check("tab capture stopped once bridge frames exist (output)", outputCapOff);
 // End of video restarts from the beginning
 await page.evaluate(() => seekTo(0, 59.3));
 let restarted = false;

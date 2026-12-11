@@ -208,8 +208,9 @@ function ytvjSnapReplace(old, next) {
   return next;
 }
 function ytvjDrawSnap(canvas, src) {
-  canvas.width = src.naturalWidth || src.width;
-  canvas.height = src.naturalHeight || src.height;
+  const w = src.naturalWidth || src.width, h = src.naturalHeight || src.height;
+  // Resizing reallocates the backing store; skip it when the size holds.
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
   canvas.getContext("2d").drawImage(src, 0, 0);
 }
 

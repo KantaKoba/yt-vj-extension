@@ -338,6 +338,8 @@ async function loadDeck(i, raw) {
   if (saved["v_" + id]) { d.sourceBpm = saved["v_" + id].sourceBpm || d.sourceBpm; d.cues = saved["v_" + id].cues || {}; d.srcInput.value = d.sourceBpm; }
   d.sync = { id, currentTime: 0, baseTime: Date.now(), rate: effRate(d), paused: false, duration: 0, volume: d.volume, muted: d.muted, ccOn: d.ccOn, fx: d.fx, loop: null, loopStart: 0, loopEnd: 0 };
   d._freshLoad = true;
+  // The previous video's frame must not cover this one's first seek.
+  d._snapImg = ytvjSnapReplace(d._snapImg, null);
   d.iframe.style.display = "block";
   d.engine.load(id, 0);
   applyFx(i);
@@ -478,9 +480,10 @@ function ejectDeck(i) {
   d.iframe.style.display = "none";
   d.titleEl.textContent = "";
   d.urlInput.value = "";
-  d.progFill.style.width = "0%";
-  d.timeEl.textContent = "0:00 / 0:00";
+  d.progFill.style.transform = "scaleX(0)"; d._progW = "scaleX(0)";
+  d.timeEl.textContent = "0:00 / 0:00"; d._timeText = "0:00 / 0:00";
   d.cues = { 1: null, 2: null, 3: null, 4: null };
+  d._snapImg = ytvjSnapReplace(d._snapImg, null);
   sendState();
 }
 function barAlign(i) {
@@ -526,17 +529,25 @@ setInterval(() => {
 
 // Beat / progress display: rAF-aligned direct DOM updates (the approach
 // youtube-vj uses for its seek bar), so motion stays frame-smooth.
+// Writes happen only when a value changes (the time text once a second,
+// the bar in 0.05% steps), so most frames touch no DOM; the bar moves
+// by transform, so its updates cause no layout in the page hosting the
+// monitor players.
 (function beatLoop() {
   decks.forEach(d => {
     const p = posOf(d);
     // Unified play/pause toggle reflects the deck's current state.
     if (d.toggleBtn) {
       const label = d.sync.paused ? "▶" : "⏸";
-      if (d.toggleBtn.textContent !== label) d.toggleBtn.textContent = label;
-      d.toggleBtn.classList.toggle("active", !d.sync.paused);
+      if (d.toggleBtn.textContent !== label) { d.toggleBtn.textContent = label; d.toggleBtn.classList.toggle("active", !d.sync.paused); }
     }
-    if (p.duration > 0) d.progFill.style.width = Math.min(100, p.pos / p.duration * 100) + "%";
-    d.timeEl.textContent = ytvjFmt(p.pos) + " / " + ytvjFmt(p.duration);
+    if (p.duration > 0) {
+      // scaleX, not width: a transform change needs no layout pass.
+      const w = "scaleX(" + Math.round(Math.min(1, p.pos / p.duration) * 2000) / 2000 + ")";
+      if (w !== d._progW) { d._progW = w; d.progFill.style.transform = w; }
+    }
+    const t = ytvjFmt(p.pos) + " / " + ytvjFmt(p.duration);
+    if (t !== d._timeText) { d._timeText = t; d.timeEl.textContent = t; }
   });
   requestAnimationFrame(beatLoop);
 })();
@@ -582,10 +593,19 @@ function drawSnapToMon(d) {
   d.monCanvas.style.display = "block";
   return true;
 }
+// The tab-capture stream is only the fallback freeze source now: bridge
+// snapshots cover every deck that has one. Capturing the whole tab
+// continuously costs GPU/CPU the players need, so it runs only while a
+// loaded deck has no bridge frame yet (e.g. the first seconds after LOAD).
+function monNeedsTabCapture() { return decks.some(d => d.id && !d._snapImg); }
+function stopMonSnapStream() {
+  if (monSnapStream) { monSnapStream.getTracks().forEach(t => t.stop()); monSnapStream = null; monSnapVideo.srcObject = null; }
+  decks.forEach(d => { d._monLastAt = 0; });
+}
 function monSeekFreeze(i) {
   const d = decks[i];
   if (!d || !d.monCanvas || d.sync.paused) return;
-  ensureMonSnapStream();
+  if (!d._snapImg) ensureMonSnapStream();
   // Prefer the bridge's press-moment frame; fall back to the rolling
   // tabCapture frame until the first bridge snapshot arrives.
   if (!drawSnapToMon(d) && d.monLast && d._monLastAt) {
@@ -607,12 +627,12 @@ function monSeekUnfreeze(i) {
 }
 // tabCapture needs an extension invocation; retry capture setup on user
 // gestures so a console reopened without an action click recovers.
-document.addEventListener("pointerdown", () => { ensureMonSnapStream(); bc.postMessage({ t: "gesture" }); });
+document.addEventListener("pointerdown", () => { if (monNeedsTabCapture()) ensureMonSnapStream(); bc.postMessage({ t: "gesture" }); });
 setInterval(() => {
-  if (!decks.some(d => d.id)) return;
+  if (!monNeedsTabCapture()) { stopMonSnapStream(); return; }
   ensureMonSnapStream();
   decks.forEach(d => {
-    if (!d.id || d.sync.paused || d._monFrozen) return;
+    if (!d.id || d.sync.paused || d._monFrozen || d._snapImg) return;
     const ds = d.player.domState;
     if (ds && (ds.seeking || ds.readyState < 3)) return;
     monCaptureFrame(d);
@@ -854,6 +874,14 @@ $("#previewBtn").onclick = () => {
   $("#previewBtn").textContent = previewOn ? "プレビュー ON" : "プレビュー OFF";
   $("#previewBtn").classList.toggle("active", previewOn);
   $("#previewBox").style.display = previewOn ? "" : "none";
+  // Hidden preview: stop capturing the output tab (it would keep
+  // grabbing frames at up to 60fps for nothing); ON offers the capture
+  // button again.
+  if (!previewOn) {
+    const v = $("#pvVideo");
+    if (v.srcObject) { v.srcObject.getTracks().forEach(t => t.stop()); v.srcObject = null; }
+    $("#pvCaptureBtn").style.display = "";
+  }
 };
 $("#historyBtn").onclick = () => $("#historyDrawer").classList.toggle("open");
 $("#histClose").onclick = () => $("#historyDrawer").classList.remove("open");

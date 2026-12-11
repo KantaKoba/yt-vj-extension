@@ -182,8 +182,12 @@
     if (d.cmd === "sync") {
       // Player state when a changed sync (e.g. a skip) arrived, not on
       // the periodic resends (trace: why a seek waited).
-      if (video && (!sync || d.sync.baseTime !== sync.baseTime || d.sync.currentTime !== sync.currentTime)) syncRecvState = { rs: video.readyState, seeking: !!video.seeking };
+      const changed = !sync || d.sync.baseTime !== sync.baseTime || d.sync.currentTime !== sync.currentTime || d.sync.paused !== sync.paused;
+      if (video && changed) syncRecvState = { rs: video.readyState, seeking: !!video.seeking };
       sync = d.sync; syncRecvAt = T();
+      // Act on a changed sync (a skip, pause, play) now instead of on the
+      // next animation frame, which is up to a frame (~8ms mean) later.
+      if (changed) step();
     }
   });
 
@@ -196,10 +200,19 @@
     return Math.max(0, t);
   }
 
+  // YouTube marks ads with "ad-showing" on the player element; checking
+  // that element's class list avoids a document-wide query per frame.
+  function adShowing() {
+    const pl = video.closest(".html5-video-player");
+    return pl ? pl.classList.contains("ad-showing") : !!document.querySelector(".ad-showing");
+  }
   function loop() {
     requestAnimationFrame(loop);
+    step();
+  }
+  function step() {
     if (!video || !sync || !sync.id) return;
-    if (document.querySelector(".ad-showing")) return; // never fight an ad
+    if (adShowing()) return; // never fight an ad
     const now = Date.now();
     const exp = expected(now);
     if (sync.paused) {

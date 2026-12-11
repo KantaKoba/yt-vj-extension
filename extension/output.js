@@ -44,7 +44,13 @@ async function ensureSnapStream() {
 }
 function stopSnapStream() {
   if (snapStream) { snapStream.getTracks().forEach(t => t.stop()); snapStream = null; snapVideo.srcObject = null; }
+  decks.forEach(d => { d._lastFrameAt = 0; });
 }
+// The tab-capture stream is only the fallback freeze source now: bridge
+// snapshots cover every deck that has one. Capturing this 1440p tab at
+// up to 60fps costs GPU/CPU the players need, so it runs only while a
+// loaded deck has no bridge frame yet (e.g. the first seconds after load).
+function needsTabCapture() { return decks.some(d => d.sync && d.sync.id && !d._snapImg); }
 async function snapshot(d) {
   const gen = (d._snapGen = (d._snapGen || 0) + 1);
   try {
@@ -100,8 +106,10 @@ function showLastFrame(d) {
   c.style.display = "block";
 }
 setInterval(() => {
+  if (!needsTabCapture()) { stopSnapStream(); return; }
+  ensureSnapStream();
   decks.forEach(d => {
-    if (!d.sync || !d.sync.id || d.sync.paused || d._seekFreeze) return;
+    if (!d.sync || !d.sync.id || d.sync.paused || d._seekFreeze || d._snapImg) return;
     const ds = d.player.domState;
     if (ds && (ds.seeking || ds.readyState < 3)) return; // only capture clean frames
     captureLastFrame(d);
@@ -155,6 +163,11 @@ function applyFx(d) {
   const fx = d.sync.fx;
   // The freeze canvas shows a capture of the already-composited output,
   // so it must not re-apply filter/transform/blend (double application).
+  // Every state message lands here for every deck; write only what
+  // changed so unchanged decks cause no style work on the stage.
+  const key = JSON.stringify(fx);
+  if (key === d._fxKey) return;
+  d._fxKey = key;
   d.iframe.style.filter = ytvjFxFilterFull(fx, d.i);
   d.iframe.style.transform = ytvjFxTransform(fx);
   d.slot.style.mixBlendMode = ytvjBlendMode(fx);
@@ -185,8 +198,13 @@ function applyState(s) {
       if (d.sync && d.sync.id) {
         $("#waitMsg").style.display = "none";
         d.iframe.style.display = "block";
-        ensureSnapStream(); // keep the freeze-frame capture warm
-        if (prevId !== d.sync.id) { d._seekFreeze = false; d.canvas.style.display = "none"; d.engine.load(d.sync.id, ytvjExpected(d.sync, Date.now())); }
+        if (prevId !== d.sync.id) {
+          d._seekFreeze = false; d.canvas.style.display = "none";
+          // The previous video's frame must not cover this one.
+          d._snapImg = ytvjSnapReplace(d._snapImg, null);
+          d.engine.load(d.sync.id, ytvjExpected(d.sync, Date.now()));
+        }
+        if (needsTabCapture()) ensureSnapStream(); // fallback freeze source until a bridge frame arrives
         if (d.sync.ccOn !== d.ccOn) { d.ccOn = d.sync.ccOn; d.engine.applyCc(); }
         applyFx(d);
         d.engine.syncNow();
@@ -194,18 +212,19 @@ function applyState(s) {
         d.player.stopVideo();
         d.iframe.style.display = "none";
         d.canvas.style.display = "none";
+        d._snapImg = ytvjSnapReplace(d._snapImg, null);
       }
     } catch (e) { /* one deck's error must never black out the whole output */ }
   });
   if (typeof s.activeDeck === "number") activeDeck = s.activeDeck;
-  if (!decks.some(d => d.sync && d.sync.id)) stopSnapStream();
+  if (!needsTabCapture()) stopSnapStream();
   applyMix(s.mix || { ch: decks.map((_, j) => (j === activeDeck ? 1 : 0)), assign: decks.map(() => "T"), xf: 0.5 });
 }
 
 bc.onmessage = e => {
   const m = e.data || {};
   if (m.t === "hello") { bc.postMessage({ t: "ready" }); return; }
-  if (m.t === "gesture") { ensureSnapStream(); return; }
+  if (m.t === "gesture") { if (needsTabCapture()) ensureSnapStream(); return; }
   if (m.t === "state") applyState(m);
   if (m.t === "reloadAll") decks.forEach(d => { if (d.sync && d.sync.id) d.engine.reload(); });
   if (m.t === "reloadDeck" && decks[m.deck]) decks[m.deck].engine.reload();
