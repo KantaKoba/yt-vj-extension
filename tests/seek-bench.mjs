@@ -6,6 +6,12 @@
 // REAL=1 skips the mock and plays a real YouTube video (VIDEO=<id>);
 // EXT=<dir> benches another extension build (e.g. a baseline).
 //   REAL=1 VIDEO=dQw4w9WgXcQ N=4 node seek-bench.mjs
+// THROTTLE=<latencyMs>,<kbps> shapes the embed frame's network after
+// load (Chrome network emulation), so far seeks pay a slow fetch.
+// PLAN=+1s,bar,... picks the skip sequence repeated N times.
+// UNTHROTTLE_AFTER=<k> lifts the throttle after k skips (the bridge's
+// fetch estimate is then too high, exercising the overshoot path).
+//   REAL=1 THROTTLE=300,3000 PLAN=bar,+5s N=6 node seek-bench.mjs
 import { chromium } from "playwright";
 import fs from "fs";
 import path from "path";
@@ -63,6 +69,16 @@ try {
 await sleep(REAL ? 8000 : 3000);
 
 const frame = page.frames().find(f => f.url().includes("youtube-nocookie.com/embed"));
+const cdps = [];
+if (process.env.THROTTLE) {
+  const [latency, kbps] = process.env.THROTTLE.split(",").map(Number);
+  const cond = { offline: false, latency, downloadThroughput: kbps * 1024 / 8, uploadThroughput: kbps * 1024 / 8 };
+  for (const target of [page, frame]) {
+    try { const cdp = await ctx.newCDPSession(target); await cdp.send("Network.enable"); await cdp.send("Network.emulateNetworkConditions", cond); cdps.push(cdp); }
+    catch (e) { console.log("throttle failed for", target === page ? "page" : "frame", String(e).slice(0, 80)); }
+  }
+  console.log("throttle", JSON.stringify(cond));
+}
 const buffered = () => frame.evaluate(() => { const v = document.querySelector("video"), b = v.buffered, r = []; for (let i = 0; i < b.length; i++) r.push([+b.start(i).toFixed(1), +b.end(i).toFixed(1)]); return { ct: +v.currentTime.toFixed(1), r }; });
 console.log(REAL ? `REAL video=${VIDEO} ext=${extPath} buffered:` : `LAT=${LAT}ms CHUNK=${CHUNK || "full"} buffered:`, JSON.stringify(await buffered()));
 
@@ -71,21 +87,30 @@ async function waitDone(n) {
   return false;
 }
 const plan = [];
-for (let k = 0; k < N; k++) plan.push(["+1s", 1000], ["+5s", 5000], ["-1s", -1000], ["-5s", -5000], ["bar", null]);
+const steps = { "+1s": 1000, "+5s": 5000, "-1s": -1000, "-5s": -5000, "bar": null };
+const labels = (process.env.PLAN || "+1s,+5s,-1s,-5s,bar").split(",");
+for (let k = 0; k < N; k++) for (const l of labels) plan.push([l, steps[l]]);
+let step = 0;
 for (const [label, n] of plan) {
+  if (process.env.UNTHROTTLE_AFTER && step++ === +process.env.UNTHROTTLE_AFTER) {
+    for (const cdp of cdps) await cdp.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+    console.log("throttle lifted");
+  }
   const count = await page.evaluate(() => window.__ytvjSeekTraces.length);
   if (n != null) await page.click(`.deck [data-n="${n}"]`);
   else {
     // Seek bar: jump to a random far position (likely unbuffered).
-    const box = await page.locator(".deck .progress").first().boundingBox();
+    const bar = page.locator(".deck .progress").first();
+    await bar.scrollIntoViewIfNeeded();
+    const box = await bar.boundingBox();
     await page.mouse.click(box.x + box.width * (0.1 + Math.random() * 0.8), box.y + box.height / 2);
   }
   if (await waitDone(count + 1)) await page.evaluate(l => { const t = window.__ytvjSeekTraces; t[t.length - 1].label = l; }, label);
-  else console.log("no trace for", label);
+  else console.log("no trace for", label, await page.evaluate(() => JSON.stringify({ dur: posOf(decks[0]).duration, pos: posOf(decks[0]).pos, status: decks[0].statusEl.textContent })), await frame.evaluate(() => JSON.stringify({ ad: !!document.querySelector(".ad-showing"), err: (document.querySelector(".ytp-error") || {}).textContent || null })).catch(e => "frame:" + String(e).slice(0, 60)));
   await sleep(1500);
 }
 const rows = await page.evaluate(() => window.__ytvjSeekTraces);
-const cols = ["label", "mode", "conv", "buffered", "aheadS", "dist", "cover", "recv", "decide", "snapDraw", "snapEnc", "snapKB", "set", "seekingEv", "seeked", "frame", "frameErr", "landReport", "land", "unfreeze", "snapShown", "incomplete"];
+const cols = ["label", "mode", "via", "lead", "micro", "conv", "buffered", "aheadS", "dist", "cover", "recv", "decide", "snapDraw", "snapEnc", "snapKB", "set", "seekingEv", "seeked", "frame", "frameErr", "landReport", "land", "unfreeze", "snapShown", "incomplete"];
 console.log(cols.join("\t"));
 for (const r of rows) console.log(cols.map(c => r[c] ?? "-").join("\t"));
 const out = path.join(process.env.OUT_DIR || here, REAL ? `bench-real-${VIDEO}.json` : `bench-LAT${LAT}-CHUNK${CHUNK || "full"}.json`);
