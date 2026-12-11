@@ -415,6 +415,59 @@ const beatWrites = await page.evaluate(async () => {
 });
 check("beat squares write the DOM only on beat change", beatWrites != null && beatWrites >= 4 && beatWrites <= 12, String(beatWrites));
 
+// ---- Phase 4 Step B: design ----
+// Every font role falls back to Orbitron when the hand-placed Y1 fonts
+// are absent, and the Y1 files never enter git (licence).
+check("font roles fall back to Orbitron", await page.evaluate(() => {
+  const cs = getComputedStyle(document.documentElement);
+  return ["--font-display", "--font-num", "--font-big", "--font-glyph"].every(v => cs.getPropertyValue(v).includes("Orbitron"));
+}));
+{
+  const { execSync } = await import("child_process");
+  const repo = path.resolve(here, "..");
+  let tracked = "", ignored = false;
+  try { tracked = execSync("git ls-files extension/fonts", { cwd: repo }).toString(); ignored = execSync("git check-ignore extension/fonts/Y1Test.otf", { cwd: repo }).toString().trim() !== ""; } catch (e) { /* not a git checkout */ }
+  check("Y1 fonts are not tracked and are ignored", !/Y1/.test(tracked) && ignored);
+}
+// Read-outs follow the real state.
+await setLayers([1, 0.6, 0, 0]);
+await sleep(700);
+const ro = await page.evaluate(() => ({
+  key: document.querySelector("#sysKey")?.textContent, layers: document.querySelector("#stLayers")?.textContent,
+  lvl: decks[1].el.querySelector('.deckInfo [data-v="lvl"]')?.textContent, bpm: document.querySelector("#sysBpm")?.textContent,
+  ver: document.querySelector("#sysVer")?.textContent, out: document.querySelector("#sysOut")?.textContent
+}));
+check("read-outs follow the mixer and state", ro.key === "DECK 02" && ro.lvl === "60%" && ro.bpm === Number(await page.evaluate(() => targetBpm)).toFixed(1) && ro.ver === "v" + manifest.version && ro.out === "ONLINE", JSON.stringify(ro));
+await setLayers([1, 0.6, 0, 0], [false, true]);
+check("bypassed layer row is hatched", await page.evaluate(() => !!document.querySelector('.mch[data-layer="1"]')?.classList.contains("bypassed") && !document.querySelector('.mch[data-layer="0"]').classList.contains("bypassed")));
+await setLayers([1, 0, 0, 0], [false, false]);
+// Nothing decorative sits on a picture: brackets lie outside the frame,
+// the old on-picture PROGRAM label is gone, the diagonal layer is behind
+// everything and takes no input.
+check("decoration stays off the pictures", await page.evaluate(() => {
+  const outside = (b, f) => b.right <= f.left + 3 || b.left >= f.right - 3 || b.bottom <= f.top + 3 || b.top >= f.bottom - 3;
+  const ok = (host, frameSel) => { if (!host || !host.querySelector(frameSel)) return false; const f = host.querySelector(frameSel).getBoundingClientRect(); const brks = [...host.querySelectorAll(".brk")]; return brks.length === 4 && brks.every(b => { const r = b.getBoundingClientRect(); return outside({ left: r.left + 2, right: r.right - 2, top: r.top + 2, bottom: r.bottom - 2 }, f) || (r.left < f.left || r.right > f.right || r.top < f.top || r.bottom > f.bottom); }); };
+  const dl = document.querySelector(".diagLayer");
+  return ok(document.querySelector("#previewBox .brkWrap"), "#previewStage") && ok(decks[0].el.querySelector(".monWrap"), ".monitor") &&
+    !document.querySelector("#previewLabel") && !!dl && getComputedStyle(dl).zIndex === "-1" && getComputedStyle(dl).pointerEvents === "none";
+}));
+// Read-outs write the DOM only when a value changes: in a steady state,
+// only the clock, session time and frame-rate fields may change. (Wait
+// one 500ms tick first so the mixer reset above has been written.)
+await sleep(800);
+const roWrites = await page.evaluate(async () => {
+  const roots = [document.querySelector(".sysPanel"), document.querySelector(".statusStrip"), ...decks.map(d => d.el.querySelector(".deckInfo"))].filter(Boolean);
+  if (roots.length < 3) return null;
+  const moving = new Set(["stClock", "stSession", "pvFps", "sysPv"]);
+  let other = 0;
+  const mo = new MutationObserver(ms => ms.forEach(m => { const t = m.target.nodeType === 3 ? m.target.parentElement : m.target; if (!moving.has(t.id)) { other++; (window.__roW = window.__roW || []).push((t.id || t.className || t.tagName) + ":" + (m.attributeName || m.type) + ":" + (t.dataset && t.dataset.v || "")); } }));
+  roots.forEach(r => mo.observe(r, { subtree: true, childList: true, characterData: true, attributes: true }));
+  await new Promise(r => setTimeout(r, 2000));
+  mo.disconnect();
+  return other;
+});
+check("read-outs write only on change", roWrites === 0, String(roWrites) + " " + JSON.stringify(await page.evaluate(() => (window.__roW || []).slice(0, 12))));
+
 // ---- Phase 2.5 ----
 // FALLBACK removed; deck label only on the preview, never the output.
 check("FALLBACK removed", await page.evaluate(() => !document.querySelector("#fallbackBtn")) && await outPage.evaluate(() => !document.querySelector("#stageFallback")));

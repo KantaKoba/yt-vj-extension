@@ -5,13 +5,15 @@
 //   docs/design-mock/variants.png  the open questions side by side
 // Y1 fonts are read from extension/fonts (local only, not in git).
 //   node design-mock.mjs
+//   IMPL=implemented.png node design-mock.mjs   (the built console only)
+//   EXT=<dir> to shoot another extension folder (e.g. one without Y1 fonts)
 import { chromium } from "playwright";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const extPath = path.resolve(here, "../extension");
+const extPath = path.resolve(process.env.EXT || path.join(here, "../extension"));
 const outDir = path.resolve(here, "../docs/design-mock");
 const css = fs.readFileSync(path.join(outDir, "mock.css"), "utf8");
 const js = fs.readFileSync(path.join(outDir, "mock.js"), "utf8");
@@ -57,6 +59,13 @@ async function stage(page, withMock) {
 
 const page = await ctx.newPage();
 await stage(page, false);
+// IMPL=<file>: shoot the console as built (after Phase 4 Step B) and stop.
+if (process.env.IMPL) {
+  await page.screenshot({ path: path.join(outDir, process.env.IMPL) });
+  console.log("saved:", path.join(outDir, process.env.IMPL));
+  await ctx.close();
+  process.exit(0);
+}
 await page.screenshot({ path: path.join(outDir, "current.png") });
 await stage(page, true);
 const setVariant = async (cls) => { await page.evaluate(c => { document.documentElement.className = c; window.scrollTo(0, 0); }, cls); await sleep(350); };

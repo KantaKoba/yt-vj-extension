@@ -13,8 +13,26 @@
   <filter id="ytvjChroma2"><feColorMatrix type="matrix" values="1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 1.25 -2.5 1.25 0 1"/></filter>
   <filter id="ytvjChroma3"><feColorMatrix type="matrix" values="1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 1.25 -2.5 1.25 0 1"/></filter>
 </svg>
+<!-- Background diagonals (decoration only, behind every panel). -->
+<div class="diagLayer" aria-hidden="true"><svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice">
+  <defs><pattern id="diagHatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="2" height="8" class="hfill"/></pattern></defs>
+  <polygon class="band" points="1430,0 1600,0 1920,320 1920,490"/>
+  <line class="ln" x1="1120" y1="0" x2="1920" y2="800"/>
+  <line class="ln2" x1="1260" y1="0" x2="1920" y2="660"/>
+  <line class="ln2" x1="0" y1="610" x2="470" y2="140"/>
+  <line class="acc" x1="1500" y1="575" x2="1905" y2="170"/>
+  <line class="ln2" x1="760" y1="1080" x2="1260" y2="580"/>
+  <rect x="1490" y="590" width="200" height="14" fill="url(#diagHatch)"/>
+  <polygon points="930,590 1010,590 1250,350 1170,350" fill="url(#diagHatch)"/>
+  <line class="ln" x1="780" y1="590" x2="1020" y2="350"/>
+  <line class="ln2" x1="1050" y1="590" x2="1290" y2="350"/>
+  <line class="acc" x1="1280" y1="590" x2="1470" y2="400"/>
+  <rect x="790" y="372" width="96" height="8" fill="url(#diagHatch)"/>
+  <path class="pl" d="M751 84h10M756 79v10M1459 84h10M1464 79v10M751 566h10M756 561v10M1459 566h10M1464 561v10M1899 566h10M1904 561v10M11 566h10M16 561v10"/>
+</svg></div>
 <header>
-  <div class="logo">YT-VJ <span>BPM SYNC</span></div>
+  <div class="axLogo" aria-hidden="true">YTVJ</div>
+  <div class="logoBlock"><div class="logo">YT-VJ <span>BPM SYNC</span></div><div class="micro">YT-VJ <b>//</b> BPM SYNC CONSOLE</div></div>
   <div class="target-box">
     <label>TARGET BPM</label>
     <input id="targetBpm" type="number" step="0.1" value="174">
@@ -44,18 +62,50 @@
     <span id="updStatus"></span>
   </div>
 </header>
+<!-- Signal chain and clocks (read-out only). -->
+<div class="statusStrip">
+  <span class="micro">SIGNAL <b>▸</b> YOUTUBE EMBED <b>→</b> DOM BRIDGE <b>→</b> CONSOLE <b>→</b> OUTPUT <b>→</b> OBS</span>
+  <span class="hatchStrip hatch acc"></span><span class="sep"></span>
+  <span class="micro" id="stLayers">LAYERS —</span>
+  <span class="micro" id="stClock">--:--:--</span>
+  <span class="micro" id="stSession">SESSION 00:00:00</span>
+  <span class="secIdx">/00</span>
+</div>
 <div id="programRow">
   <div id="previewBox">
-    <div id="previewStage"><canvas id="pvCanvas" width="480" height="270"></canvas><div id="pvWait">ブリッジの映像を待っています…</div><div id="previewShield"></div><div id="previewLabel">PROGRAM</div></div>
+    <div class="pvHead"><div class="pvTitle">PROGRAM<i>.</i></div><div class="micro">OUT <b>▸</b> OBS &nbsp;/&nbsp; 16:9 &nbsp;/&nbsp; <span id="pvLayers">—</span></div></div>
+    <div class="brkWrap">
+      <div id="previewStage"><canvas id="pvCanvas" width="480" height="270"></canvas><div id="pvWait">ブリッジの映像を待っています…</div><div id="previewShield"></div></div>
+      <span class="brk tl"></span><span class="brk tr"></span><span class="brk bl"></span><span class="brk br"></span>
+    </div>
+    <div class="pvFoot"><span class="micro">+ PREVIEW 480×270 · CONSOLE COMPOSITE</span><span class="micro">BRIDGE <b id="pvFps">0</b> FPS / DECK +</span></div>
   </div>
-  <div id="mixer">
+  <div id="mixer" title="レイヤー方式：上の行ほど上に重なる（DECK 1 が最下層）。フェーダー＝透明度、上のレイヤーが100%なら下は見えない。BYP＝一時的に出さない、SOLO＝そのレイヤーだけ出す。">
+    <div class="mixHead"><span class="micro">LAYER STACK <b>▲</b> TOP <span class="secIdx">&nbsp;/01</span></span><span class="micro">OPACITY / BLEND / KEY / BYP / SOLO</span></div>
     <div id="mixerChannels"></div>
-    <p class="mixHint">レイヤー方式：上の行ほど上に重なる（DECK 1 が最下層）。フェーダー＝透明度、上のレイヤーが100%なら下は見えない。BYP＝一時的に出さない、SOLO＝そのレイヤーだけ出す。</p>
+    <div class="micro mixFoot">+ BOTTOM ▼ D01 &nbsp;&nbsp; BYP = HATCH &nbsp;&nbsp; SOLO = ONLY</div>
   </div>
+  <!-- System read-out (passive; written only when a value changes). -->
+  <aside class="sysPanel">
+    <div class="ghostNum" id="sysGhost" aria-hidden="true">174</div>
+    <div class="sysHead"><span class="micro">SYSTEM <b>//</b> STATUS</span><span class="secIdx">/02</span></div>
+    <dl class="sysTable">
+      <dt>Target BPM</dt><dd id="sysBpm">—</dd>
+      <dt>Output window</dt><dd id="sysOut" class="off">—</dd>
+      <dt>Program preview</dt><dd id="sysPv">—</dd>
+      <dt>LipSync bridge</dt><dd id="sysLs" class="off">OFF</dd>
+      <dt>Active layers</dt><dd id="sysAct">—</dd>
+      <dt>Key target</dt><dd id="sysKey">—</dd>
+      <dt>Blackout</dt><dd id="sysBo" class="off">OFF</dd>
+      <dt>Build</dt><dd id="sysVer">—</dd>
+    </dl>
+    <div><span class="micro">LAYER MIX</span><div class="meter" id="sysMeter"></div></div>
+    <div class="sysFoot"><div><div class="barcode"></div><div class="micro" id="sysCode">YTVJ</div></div><div class="dotGrid"></div></div>
+  </aside>
 </div>
 <main>
   <section>
-    <p class="sec-label">デッキ（各デッキの映像はモニターで確認、出力は別ウィンドウ）</p>
+    <p class="sec-label"><span class="micro">DECKS <b>//</b> 4CH &nbsp;·&nbsp; MONITOR = CONSOLE / OUTPUT = SEPARATE WINDOW</span><span class="secIdx">/03</span></p>
     <div id="decks"></div>
     <p class="hint">OBSには「出力ウィンドウ」を映してね（全画面ボタンで全画面にするとキャプチャしやすい）。音はこのコンソールのモニタープレイヤーから出るよ。音はデッキ選択と独立で、音量とミュートボタンで決まるよ。</p>
   </section>

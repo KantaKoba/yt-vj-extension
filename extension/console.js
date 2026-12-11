@@ -26,6 +26,7 @@ function maxEffDeck() {
   for (let i = c.length - 1; i >= 0; i--) if (c[i] > bv) { bv = c[i]; best = i; }
   return best;
 }
+const pad2 = n => String(n).padStart(2, "0");
 // showLabel: the deck label is drawn on the PROGRAM preview only, never
 // on the output (it would show in the OBS capture).
 let showLabel = true, blackout = false, crop = true;
@@ -92,8 +93,18 @@ function makeDeck(i) {
   const el = document.createElement("div");
   el.className = "deck"; el.style.setProperty("--c", COLORS[i]);
   el.innerHTML = `
-    <h3>DECK ${i + 1} <span class="onair">ON AIR</span> <span class="kbdMark" title="キー操作（Space・←→など）の対象">KEY</span> <span class="outDot ng" title="出力状態"></span></h3>
-    <div class="monitor"><iframe allow="autoplay; encrypted-media" referrerpolicy="strict-origin-when-cross-origin" style="display:none"></iframe><canvas class="monFreeze" style="display:none"></canvas><div class="monshield"></div></div>
+    <div class="deckGhost" aria-hidden="true">${pad2(i + 1)}</div>
+    <div class="deckIdx" aria-hidden="true">/${pad2(i + 1)} — CH.${"ABCD"[i]}</div>
+    <div class="vlabel" aria-hidden="true">DECK-${pad2(i + 1)} // LAYER ${i + 1} OF 4</div>
+    <h3><span class="dnum">${pad2(i + 1)}</span><span class="dlbl"><span class="micro">DECK</span><span class="micro">CH.${pad2(i + 1)} · ${"ABCD"[i]}</span></span> <span class="onair">ON AIR</span> <span class="kbdMark" title="キー操作（Space・←→など）の対象">KEY</span> <span class="outDot ng" title="出力状態"></span></h3>
+    <div class="monWrap brkWrap"><div class="monitor"><iframe allow="autoplay; encrypted-media" referrerpolicy="strict-origin-when-cross-origin" style="display:none"></iframe><canvas class="monFreeze" style="display:none"></canvas><div class="monshield"></div></div>
+      <span class="brk tl"></span><span class="brk tr"></span><span class="brk bl"></span><span class="brk br"></span></div>
+    <div class="deckInfo">
+      <span class="lvl"><span class="micro">LAYER</span><span class="meter">${"<i></i>".repeat(10)}</span><span class="micro" data-v="lvl">0%</span></span>
+      <span class="micro" data-v="blend">NORMAL</span>
+      <span class="micro" data-v="out">OUT —</span>
+      <span class="micro" data-v="ratio">—</span>
+    </div>
     <div class="title">未ロード</div>
     <div class="row"><input type="text" placeholder="YouTube URL / ID"><button class="loadbtn">LOAD</button><button data-act="eject" class="hold" title="長押しでデッキから映像を取り出す">⏏ 取出</button></div>
     <div class="row">BPM <input type="number" step="0.1" value="140">
@@ -171,7 +182,7 @@ function makeDeck(i) {
     // PROGRAM preview frame from the bridge (small, ~12fps): keep the
     // latest; the composite loop draws it with mixer state applied.
     onPvFrame: data => {
-      ytvjSnapSource(data, img => { d._pvImg = ytvjSnapReplace(d._pvImg, img); d._pvAt = Date.now(); schedulePvDraw(); });
+      ytvjSnapSource(data, img => { d._pvImg = ytvjSnapReplace(d._pvImg, img); d._pvAt = Date.now(); d._pvN = (d._pvN || 0) + 1; schedulePvDraw(); });
     },
     // Video ended: restart from the beginning.
     onEnded: () => { rebase(d, { currentTime: 0 }); sendState(); }
@@ -489,7 +500,7 @@ function syncMixerUI() {
     const s = document.querySelector(`[data-mch="${i}"]`);
     if (s) s.value = Math.round(mix.ch[i] * 100);
     const bp = document.querySelector(`[data-bypass="${i}"]`);
-    if (bp) bp.classList.toggle("active", !!mix.bypass[i]);
+    if (bp) { bp.classList.toggle("active", !!mix.bypass[i]); bp.closest(".mch").classList.toggle("bypassed", !!mix.bypass[i]); }
     const so = document.querySelector(`[data-solo="${i}"]`);
     if (so) so.classList.toggle("active", mix.solo === i);
     const bs = document.querySelector(`[data-blend="${i}"]`);
@@ -507,8 +518,8 @@ function buildMixer() {
   const wrap = $("#mixerChannels");
   // Rows read as a stack: the top layer (highest deck) first.
   wrap.innerHTML = decks.map((d, i) => `
-    <div class="mch" data-layer="${i}">
-      <div class="mchName" style="color:${COLORS[i]}">DECK ${i + 1}</div>
+    <div class="mch" data-layer="${i}" style="--c:${COLORS[i]}">
+      <div class="mchName"><span class="lchip"></span><span class="lnum">${pad2(i + 1)}</span><span class="lname">DECK</span></div>
       <input type="range" min="0" max="100" value="${Math.round(mix.ch[i] * 100)}" data-mch="${i}" title="透明度" list="ticks0-50-100">
       <label class="mchVal"><input type="number" min="0" max="100" step="1" value="${Math.round(mix.ch[i] * 100)}" data-mchval="${i}" title="透明度（数値を入れて Enter）">%</label>
       <select class="blendSel" data-blend="${i}" title="合成モード">${BLEND_OPTIONS.map(([v, l]) => `<option value="${v}"${d.fx.blend === v ? " selected" : ""}>${l}</option>`).join("")}</select>
@@ -1077,3 +1088,63 @@ function seekTraceFinish(d, incomplete) {
   d._seekTraceLine = `${row.buffered ? "内" : row.buffered === false ? "外" : "?"} 撮${Math.round((row.snapDraw || 0) + (row.snapEnc || 0))} 取${row.seeked != null && row.set != null ? row.seeked - row.set : "-"} 絵${row.frame != null ? row.frame : "-"} 解${row.unfreeze != null ? row.unfreeze : "-"}`;
   console.log("[ytvj seek]", JSON.stringify(row));
 }
+
+// ---- Read-outs (Phase 4 Step B): status strip, SYSTEM panel and the
+// per-deck info rows. Passive: every value is read from existing state,
+// and the DOM is written only when a value changes (most ticks write
+// nothing).
+const BLEND_EN = { normal: "NORMAL", screen: "SCREEN", multiply: "MULTIPLY", difference: "DIFF", overlay: "OVERLAY", lighten: "LIGHTEN", darken: "DARKEN", "chroma-green": "CHROMA G", "chroma-blue": "CHROMA B" };
+function setTxt(el, t) { if (el && el._t !== t) { el._t = t; el.textContent = t; } }
+function setDd(el, t, on) { setTxt(el, t); if (on !== undefined) { el.classList.toggle("ok", on); el.classList.toggle("off", !on); } }
+function setMeter(el, n, acc) {
+  if (!el || (el._n === n && el._acc === acc)) return;
+  el._n = n; el._acc = acc;
+  [...el.children].forEach((m, k) => { m.classList.toggle("on", k < n); m.classList.toggle("acc", acc && k < n); });
+}
+$("#sysMeter").innerHTML = "<i></i>".repeat(40);
+const sessionStart = Date.now();
+let pvFps = 0, pvFpsAt = Date.now();
+function infoTick() {
+  const now = Date.now();
+  const eff = decks.map((_, i) => ytvjEffOpacity(mix, i));
+  const vis = decks.map((d, i) => eff[i] > 0.02 && d.sync.id ? "D" + (i + 1) : null).filter(Boolean);
+  // Preview frame rate: bridge frames per second of the busiest deck
+  // (each visible deck streams on its own).
+  if (now - pvFpsAt >= 1000) {
+    pvFps = Math.round(Math.max(0, ...decks.map(d => { const n = (d._pvN || 0) - (d._pvNPrev || 0); d._pvNPrev = d._pvN || 0; return n; })) * 1000 / (now - pvFpsAt));
+    pvFpsAt = now;
+  }
+  const s = Math.floor((now - sessionStart) / 1000);
+  setTxt($("#stClock"), new Date(now).toTimeString().slice(0, 8));
+  setTxt($("#stSession"), "SESSION " + [Math.floor(s / 3600), Math.floor(s / 60) % 60, s % 60].map(pad2).join(":"));
+  setTxt($("#stLayers"), "LAYERS " + (vis.join("+") || "—"));
+  setTxt($("#pvLayers"), vis.join("+") || "—");
+  setTxt($("#pvFps"), String(previewOn ? pvFps : 0));
+  setTxt($("#sysGhost"), String(Math.round(targetBpm)));
+  setDd($("#sysBpm"), Number(targetBpm).toFixed(1));
+  const outOn = decks.some(d => d._outAt && now - d._outAt < 2000);
+  setDd($("#sysOut"), outOn ? "ONLINE" : "NO SIGNAL", outOn);
+  setDd($("#sysPv"), previewOn ? pvFps + " FPS" : "OFF", previewOn);
+  const ls = $("#lsDot").classList.contains("on");
+  setDd($("#sysLs"), ls ? "LINKED" : "OFF", ls);
+  setDd($("#sysAct"), vis.join(" + ") || "—");
+  setDd($("#sysKey"), "DECK " + pad2(activeDeck + 1));
+  setDd($("#sysBo"), blackout ? "ON" : "OFF", blackout);
+  setMeter($("#sysMeter"), Math.round(eff.reduce((a, b) => a + b, 0) / Math.max(1, decks.length) * 40), false);
+  decks.forEach((d, i) => {
+    const r = d.el.querySelector(".deckInfo");
+    if (!r) return;
+    setTxt(r.querySelector('[data-v="lvl"]'), (mix.bypass[i] ? "BYP " : "") + Math.round(eff[i] * 100) + "%");
+    setMeter(r.querySelector(".meter"), Math.round(eff[i] * 10), eff[i] > 0.02);
+    setTxt(r.querySelector('[data-v="blend"]'), BLEND_EN[d.fx.blend] || String(d.fx.blend).toUpperCase());
+    const ok = d._outAt && now - d._outAt < 2000 && d.outState === 1;
+    setTxt(r.querySelector('[data-v="out"]'), d.sync.id ? (ok ? "OUT ● SYNC" : "OUT ○ IDLE") : "OUT —");
+    setTxt(r.querySelector('[data-v="ratio"]'), d.sync.id ? `${d.sourceBpm} → ${targetBpm}` : "—");
+  });
+}
+{
+  const v = chrome.runtime.getManifest().version;
+  setDd($("#sysVer"), "v" + v);
+  setTxt($("#sysCode"), "YTVJ-" + v.replace(/\./g, "").padStart(4, "0"));
+}
+setInterval(infoTick, 500);

@@ -31,9 +31,28 @@ try {
     Write-Host "Using zip: $($zip.Name)"
 }
 
+# Fonts placed by hand (licensed fonts that are not in the zip, e.g. the
+# Y1 fonts) live in extension\fonts. Keep them across the wipe below:
+# back the folder up, extract, then restore only files the zip lacks.
+$fontDir = Join-Path $dest "extension\fonts"
+$fontKeep = Join-Path $env:TEMP "yt-vj-fonts-keep"
+if (Test-Path $fontKeep) { Remove-Item $fontKeep -Recurse -Force }
+if (Test-Path $fontDir) { Copy-Item $fontDir $fontKeep -Recurse -Force }
+
 if (Test-Path $dest) { Remove-Item $dest -Recurse -Force }
 New-Item -ItemType Directory -Path $dest | Out-Null
 Expand-Archive -Path $zipPath -DestinationPath $dest -Force
+
+if (Test-Path $fontKeep) {
+    if (-not (Test-Path $fontDir)) { New-Item -ItemType Directory -Path $fontDir | Out-Null }
+    $kept = 0
+    Get-ChildItem -Path $fontKeep -File | ForEach-Object {
+        $target = Join-Path $fontDir $_.Name
+        if (-not (Test-Path $target)) { Copy-Item $_.FullName $target; $kept++ }
+    }
+    Remove-Item $fontKeep -Recurse -Force
+    if ($kept -gt 0) { Write-Host "Kept $kept hand-placed font file(s) in extension\fonts." }
+}
 
 $manifest = Get-Content (Join-Path $dest "extension\manifest.json") -Raw -Encoding UTF8 | ConvertFrom-Json
 $version = $manifest.version
