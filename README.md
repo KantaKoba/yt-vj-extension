@@ -14,3 +14,14 @@ First time only: load the unpacked extension from
 
 `version.txt` holds the latest released version; the console polls it
 to show an update badge.
+
+## Development
+
+The extension source is inside `yt-vj-bpm-sync-extension.zip`
+(unzip to get `extension/`). Automated tests live in `tests/`
+(Playwright + mock embed; `cd tests && npm install && npx playwright
+install chromium && node ext-test.mjs`).
+
+`CLAUDE_CODE_BRIEF.md` is a handoff brief for exploring faster
+post-skip display; it documents the architecture, latency chain,
+open questions, and constraints.
