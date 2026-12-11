@@ -1,0 +1,900 @@
+// YT-VJ BPM Sync Console v3: per-deck monitors here, OBS output in a
+// separate window (output.html) synced over BroadcastChannel.
+// Preview shim: lets console.html run in a plain browser (no extension APIs).
+if (typeof chrome === "undefined" || !chrome.storage) {
+  window.chrome = {
+    storage: { local: {
+      get: (keys, cb) => { const out = {}; (Array.isArray(keys) ? keys : [keys]).forEach(k => { try { out[k] = JSON.parse(localStorage.getItem(k)); } catch (e) {} }); cb(out); },
+      set: obj => Object.entries(obj).forEach(([k, v]) => localStorage.setItem(k, JSON.stringify(v)))
+    } },
+    tabs: { query: async () => [], create: async o => window.open(o.url, "_blank"), sendMessage: async () => null },
+    windows: { create: async o => window.open(o.url, "_blank"), update: async () => {} },
+    runtime: { getURL: p => p }
+  };
+}
+const COLORS = ["#c8ff00", "#00e5ff", "#ff7a00", "#ff2a4d"];
+const decks = [];
+let activeDeck = 0, targetBpm = 174, history = [];
+const mix = { ch: [1, 0, 0, 0], assign: ["T", "T", "T", "T"], xf: 0.5 };
+let previewOn = true;
+function maxEffDeck() {
+  let best = 0, bv = -1;
+  decks.forEach((d, i) => { const v = ytvjEffOpacity(mix, i); if (v > bv) { bv = v; best = i; } });
+  return best;
+}
+let showLabel = true, blackout = false, fallback = false, crop = true;
+const bc = new BroadcastChannel("ytvj");
+const $ = s => document.querySelector(s);
+
+function sendState() {
+  bc.postMessage({
+    t: "state", targetBpm, activeDeck, blackout, fallback, crop, showLabel, mix,
+    decks: decks.map(d => ({
+      sync: d.sync, sourceBpm: d.sourceBpm, phaseRef: d.phaseRef
+    }))
+  });
+}
+let stateTimer = null;
+function sendStateSoon() { clearTimeout(stateTimer); stateTimer = setTimeout(sendState, 60); }
+// Heartbeat: re-send the (unchanged) syncData periodically so a reopened
+// output window self-heals. Values are never rebased from player reports.
+setInterval(() => sendState(), 5000);
+bc.onmessage = e => {
+  const m = e.data || {};
+  if (m.t === "ready") sendState();
+  if (m.t === "pos" && decks[m.deck]) {
+    const d = decks[m.deck];
+    d.outState = m.playerState;
+    if (m.duration > 0 && d.sync && !d.sync.duration) { d.sync.duration = m.duration; sendStateSoon(); }
+    const dot = d.el.querySelector(".outDot");
+    if (dot) {
+      const paused = d.sync && d.sync.paused;
+      dot.className = "outDot " + (paused ? "buf" : m.playerState === 1 ? "ok" : m.playerState === 3 ? "buf" : "ng");
+      dot.title = "出力状態: " + (paused ? "一時停止" : ({ "-1": "未開始", 0: "終了", 1: "再生中", 2: "停止", 3: "バッファリング", 5: "待機" }[m.playerState] || m.playerState));
+    }
+  }
+};
+
+function makeDeck(i) {
+  const d = {
+    i, id: null, url: "", title: "", sourceBpm: 140, cues: {},
+    volume: 100, muted: false, ccOn: false, syncOn: false, phaseRef: 0, outState: -1, trim: 100, taps: [],
+    sync: { id: null, currentTime: 0, baseTime: Date.now(), rate: 1, paused: false, duration: 0, volume: 100, muted: false, ccOn: false, fx: { hue: 0, sat: 100, invert: false, mono: false, mirror: false, zoom: 1, blend: "normal", chromaK: 50 }, loop: null, loopStart: 0, loopEnd: 0 },
+    fx: { hue: 0, sat: 100, invert: false, mono: false, mirror: false, zoom: 1, blend: "normal", chromaK: 50 }
+  };
+  decks[i] = d;
+  const el = document.createElement("div");
+  el.className = "deck"; el.style.setProperty("--c", COLORS[i]);
+  el.innerHTML = `
+    <h3>DECK ${i + 1} <span class="onair">ON AIR</span> <span class="outDot ng" title="出力状態"></span></h3>
+    <div class="monitor"><iframe allow="autoplay; encrypted-media" referrerpolicy="strict-origin-when-cross-origin" style="display:none"></iframe><canvas class="monFreeze" style="display:none"></canvas><div class="monshield"></div></div>
+    <div class="title">未ロード</div>
+    <div class="row"><input type="text" placeholder="YouTube URL / ID"><button class="loadbtn">LOAD</button><button data-act="eject" title="デッキから映像を取り出す">⏏ 取出</button></div>
+    <div class="row">BPM <input type="number" step="0.1" value="140">
+      <button data-act="tapbpm" title="拍に合わせて連打するとBPMを測る">TAP BPM</button>
+      Rate <span class="rate">-</span>
+      <button data-act="sync" title="Target BPMに速度を合わせて位相を揃える">SYNC</button>
+      <button data-act="tapsync" title="拍の頭で押すと、そこを小節頭として位相を合わせる">TAP SYNC</button></div>
+    <div class="row"><button data-act="lipsync" title="DJ出音にMVを自動追従させる（LipSyncブリッジが必要）">LIPSYNC OFF</button>
+      <span class="lsState">-</span><span class="lsConf"><i></i></span></div>
+    <div class="row">速度微調整 <input type="range" min="90" max="110" value="100" data-trim><span class="trimVal">100%</span>
+      <button data-act="trimreset" title="微調整を100%に戻す">リセット</button></div>
+    <div class="row"><button data-act="toggle" title="再生／停止">▶</button>
+      <button data-n="-5000">-5s</button><button data-n="-1000">-1s</button><button data-n="-100">-0.1s</button><button data-n="100">+0.1s</button><button data-n="1000">+1s</button><button data-n="5000">+5s</button>
+      <button data-act="bar">小節頭へ</button></div>
+    <div class="row">Loop <button data-loop="4">4拍</button><button data-loop="8">8拍</button><button data-loop="16">16拍</button><button data-loop="0">OFF</button></div>
+    <div class="row"><div class="progress"><div class="progress-fill"></div></div><span class="time">0:00 / 0:00</span></div>
+    <div class="row">音量 <input type="range" data-vol min="0" max="100" value="100"><button data-act="mute">ミュート</button><button data-act="cc">字幕 OFF</button></div>
+    <div class="row">FX 色相 <input type="range" data-hue min="0" max="360" value="0"> 彩度 <input type="range" data-sat min="0" max="200" value="100"></div>
+    <div class="row"><button data-fx="invert">反転</button><button data-fx="mono">モノクロ</button><button data-fx="mirror">ミラー</button>
+      ズーム <input type="range" data-zoom min="100" max="200" value="100"><button data-fx="reset">FXリセット</button></div>
+    <div class="row"><button data-act="reloadmon" title="モニターのプレイヤーを読み込み直す">プレイヤー再読込</button></div>
+    <div class="row status" style="color:#9c9;font-size:12px"></div>`;
+  $("#decks").appendChild(el);
+  d.el = el; d.titleEl = el.querySelector(".title"); d.urlInput = el.querySelector("input[type=text]");
+  d.srcInput = el.querySelector("input[type=number]"); d.rateEl = el.querySelector(".rate"); d.statusEl = el.querySelector(".status");
+  d.iframe = el.querySelector(".monitor iframe");
+  d.player = ytvjCreatePlayer(d.iframe, st => { if (d.engine) d.engine.onStateChange(st); });
+  d.engine = ytvjCreateEngine({
+    player: d.player, getSync: () => d.sync, freeze: false, healAudio: true,
+    // Audio owner: the console monitor player. The console document
+    // has user activation (LOAD clicks), so unMute/play-with-sound is
+    // reliable here. The output player stays muted; both players are
+    // corrected by the same DOM bridge, keeping audio/video offset
+    // within a frame or two.
+    applyAudio: sd => {
+      if (!sd) return;
+      const gain = (!sd.paused && !sd.muted) ? sd.volume : 0;
+      d.player.setVolume(gain);
+      if (gain > 0) d.player.unMute(); else d.player.mute();
+    },
+    applyCc: sd => { const c = (f, a) => d.player.cmd(f, a); if (sd && sd.ccOn) ytvjCaptionsOn(c); else ytvjCaptionsOffRepeat(c); },
+    // Fresh load: restart the shared clock at 0 when the monitor first
+    // plays, so load latency does not eat the video's opening seconds.
+    onFirstPlay: () => { if (d._freshLoad) { d._freshLoad = false; rebase(d, { currentTime: 0 }); sendState(); } },
+    onSeekStart: () => monSeekFreeze(i),
+    onSeekEnd: (sd, latencyMs) => { monSeekUnfreeze(i); if (latencyMs) d._lastSeekMs = latencyMs; },
+    // Bridge frame snapshot (press-moment frame): keep the latest;
+    // if a seek freeze is showing, redraw it with this exact frame.
+    onSnap: data => {
+      const img = new Image();
+      img.onload = () => { d._snapImg = img; if (d._monFrozen) drawSnapToMon(d); };
+      img.src = data;
+    },
+    // Video ended: restart from the beginning.
+    onEnded: () => { rebase(d, { currentTime: 0 }); sendState(); }
+  });
+  d.progEl = el.querySelector(".progress"); d.progFill = el.querySelector(".progress-fill"); d.timeEl = el.querySelector(".time");
+
+  el.querySelector(".loadbtn").onclick = () => loadDeck(i, d.urlInput.value);
+  d.urlInput.addEventListener("keydown", e => { if (e.key === "Enter") loadDeck(i, d.urlInput.value); });
+  d.srcInput.addEventListener("input", () => { d.sourceBpm = parseFloat(d.srcInput.value) || d.sourceBpm; applyDeck(i); });
+  el.querySelector('[data-act="tapbpm"]').onclick = () => tapBpm(i);
+  el.querySelector("[data-trim]").oninput = (e) => { d.trim = +e.target.value; el.querySelector(".trimVal").textContent = d.trim + "%"; applyDeck(i); sendStateSoon(); };
+  el.querySelector('[data-act="trimreset"]').onclick = () => { d.trim = 100; el.querySelector("[data-trim]").value = 100; el.querySelector(".trimVal").textContent = "100%"; applyDeck(i); sendStateSoon(); };
+  // Skip buttons fire on pointerdown (not click) so the seek starts
+  // at press, saving the press-release interval.
+  el.querySelectorAll("[data-n]").forEach(b => b.onpointerdown = () => nudge(i, parseInt(b.dataset.n)));
+  el.querySelector('[data-act="sync"]').onclick = () => toggleSync(i);
+  el.querySelector('[data-act="tapsync"]').onclick = () => tapSync(i);
+  d.lsBtn = el.querySelector('[data-act="lipsync"]');
+  d.lsStateEl = el.querySelector(".lsState");
+  d.lsConfFill = el.querySelector(".lsConf i");
+  d.lsBtn.onclick = () => toggleLipsync(i);
+  el.querySelector("h3").onclick = () => selectDeck(i);
+  el.querySelector("h3").title = "クリックで拡大／もう一度で戻す";
+  el.querySelector(".title").onclick = () => selectDeck(i);
+  el.querySelectorAll("[data-loop]").forEach(b => b.onclick = () => setLoop(i, parseInt(b.dataset.loop)));
+  d.toggleBtn = el.querySelector('[data-act="toggle"]');
+  d.toggleBtn.onpointerdown = () => playPause(i, d.sync.paused);
+  el.querySelector('[data-act="eject"]').onclick = () => ejectDeck(i);
+  el.querySelector('[data-act="bar"]').onclick = () => barAlign(i);
+  el.querySelector('[data-act="reloadmon"]').onclick = () => { d.engine.reload(); bc.postMessage({ t: "reloadDeck", deck: i }); };
+  d.progEl.onpointerdown = e => {
+    const dur = posOf(d).duration; if (!dur) return;
+    const r = d.progEl.getBoundingClientRect();
+    seekTo(i, dur * Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)));
+  };
+  el.querySelector("[data-vol]").addEventListener("input", e => setVolume(i, parseInt(e.target.value)));
+  el.querySelector('[data-act="mute"]').onclick = () => toggleMute(i);
+  el.querySelector('[data-act="cc"]').onclick = () => toggleCc(i);
+  el.querySelector("[data-hue]").addEventListener("input", e => { d.fx.hue = parseInt(e.target.value); applyFx(i); });
+  el.querySelector("[data-sat]").addEventListener("input", e => { d.fx.sat = parseInt(e.target.value); applyFx(i); });
+  el.querySelector("[data-zoom]").addEventListener("input", e => { d.fx.zoom = parseInt(e.target.value) / 100; applyFx(i); });
+  d.monCanvas = el.querySelector(".monFreeze");
+  el.querySelectorAll("[data-fx]").forEach(b => b.onclick = () => {
+    const k = b.dataset.fx;
+    if (k === "reset") { d.fx = { hue: 0, sat: 100, invert: false, mono: false, mirror: false, zoom: 1, blend: "normal", chromaK: 50 };
+      syncMixerUI();
+      el.querySelector("[data-hue]").value = 0; el.querySelector("[data-sat]").value = 100; el.querySelector("[data-zoom]").value = 100;
+      el.querySelectorAll("[data-fx]").forEach(x => x.classList.remove("active"));
+    } else { d.fx[k] = !d.fx[k]; b.classList.toggle("active", d.fx[k]); }
+    applyFx(i);
+  });
+  return d;
+}
+
+// Rebase the shared syncData to a new position/rate and push it out.
+// Every operation funnels through here; players correct toward the
+// extrapolated position (small diffs glide by rate bending, large seek).
+function rebase(d, patch) {
+  const now = Date.now();
+  d.sync.currentTime = ytvjExpected(d.sync, now);
+  d.sync.baseTime = now;
+  Object.assign(d.sync, patch || {});
+  d.engine.syncNow();
+  sendStateSoon();
+}
+function idealRate(d) { return d.sourceBpm > 0 ? targetBpm / d.sourceBpm : 1; }
+function effRate(d) { return (d.syncOn ? idealRate(d) : 1) * (d.trim || 100) / 100; }
+// Master beat clock for SYNC phase alignment (target BPM domain).
+let masterStart = null;
+function masterBeatsNow() {
+  if (masterStart == null) return 0;
+  return (performance.now() - masterStart) / 1000 * targetBpm / 60;
+}
+function alignMasterToDeck(d) {
+  const deckBeats = (posOf(d).pos - d.phaseRef) * d.sourceBpm / 60;
+  masterStart = performance.now() - deckBeats * 60 / targetBpm * 1000;
+}
+function toggleSync(i) {
+  const d = decks[i];
+  d.syncOn = !d.syncOn;
+  d.el.querySelector('[data-act="sync"]').classList.toggle("active", d.syncOn);
+  if (d.syncOn) {
+    // Phase-align this deck's bar head to the master clock, once, now.
+    if (masterStart == null) alignMasterToDeck(d);
+    else if (d.sourceBpm > 0) {
+      const deckBeats = (posOf(d).pos - d.phaseRef) * d.sourceBpm / 60;
+      let shift = ((masterBeatsNow() % 4) - (deckBeats % 4)) % 4;
+      if (shift > 2) shift -= 4; if (shift < -2) shift += 4;
+      let target = posOf(d).pos + shift * 60 / d.sourceBpm;
+      if (target < 0) target += 4 * 60 / d.sourceBpm;
+      seekTo(i, target);
+    }
+  }
+  applyDeck(i);
+  sendStateSoon();
+}
+function tapBpm(i) {
+  // Measure this deck's BPM by tapping on the beat (last 8 taps averaged).
+  const d = decks[i];
+  const now = performance.now();
+  if (d.taps.length && now - d.taps[d.taps.length - 1] > 2000) d.taps = [];
+  d.taps.push(now);
+  if (d.taps.length > 9) d.taps.shift();
+  const b = d.el.querySelector('[data-act="tapbpm"]');
+  if (d.taps.length >= 2) {
+    const intervals = [];
+    for (let k = 1; k < d.taps.length; k++) intervals.push(d.taps[k] - d.taps[k - 1]);
+    const avg = intervals.reduce((a, x) => a + x, 0) / intervals.length;
+    const bpm = Math.round(60000 / avg * 10) / 10;
+    if (bpm >= 40 && bpm <= 300) {
+      d.sourceBpm = bpm;
+      d.srcInput.value = bpm;
+      b.textContent = "TAP " + bpm;
+      applyDeck(i);
+      sendStateSoon();
+    }
+  } else b.textContent = "TAP…";
+  clearTimeout(d._tapReset);
+  d._tapReset = setTimeout(() => { b.textContent = "TAP BPM"; d.taps = []; }, 2500);
+}
+function tapSync(i) {
+  // Manual phase sync: the tap moment becomes this deck's bar head.
+  const d = decks[i];
+  d.phaseRef = posOf(d).pos;
+  if (d.syncOn) alignMasterToDeck(d);
+  const b = d.el.querySelector('[data-act="tapsync"]');
+  b.classList.add("active"); setTimeout(() => b.classList.remove("active"), 200);
+  sendStateSoon();
+}
+function posOf(d) {
+  // The extrapolated syncData position is the single reference for every
+  // display and operation; player reports never feed back into it.
+  return { pos: ytvjExpected(d.sync, Date.now()), duration: d.sync.duration || d.player.duration || 0, playing: !d.sync.paused };
+}
+function applyDeck(i) {
+  const d = decks[i];
+  d.rateEl.textContent = effRate(d).toFixed(4) + "x";
+  rebase(d, { rate: effRate(d) });
+}
+function applyFx(i) {
+  const d = decks[i];
+  d.sync.fx = d.fx;
+  d.iframe.style.filter = ytvjFxFilterFull(d.fx, i);
+  d.iframe.style.transform = ytvjFxTransform(d.fx);
+  d.iframe.style.mixBlendMode = ytvjBlendMode(d.fx);
+  ytvjUpdateChromaFilter(d.fx, i);
+  sendStateSoon();
+}
+function applyAudio(i) {
+  // Audio comes from the console monitor player (user-activated
+  // document, reliable unMute). Volume/mute travel via syncData; the
+  // engine applies them to the monitor player each tick.
+  const d = decks[i];
+  d.sync.volume = d.volume;
+  d.sync.muted = d.muted;
+  d.engine.syncNow();
+}
+let audioTimer = null;
+function scheduleAudio() {
+  if (audioTimer) return;
+  audioTimer = setTimeout(() => { audioTimer = null; decks.forEach((d, i) => applyAudio(i)); }, 80);
+}
+function setVolume(i, v) {
+  const d = decks[i]; d.volume = v;
+  applyAudio(i);
+  sendStateSoon();
+}
+function toggleMute(i) {
+  const d = decks[i]; d.muted = !d.muted;
+  applyAudio(i);
+  d.el.querySelector('[data-act="mute"]').classList.toggle("active", d.muted);
+  sendStateSoon();
+}
+function toggleCc(i) {
+  const d = decks[i]; d.ccOn = !d.ccOn;
+  const b = d.el.querySelector('[data-act="cc"]');
+  b.textContent = d.ccOn ? "字幕 ON" : "字幕 OFF";
+  b.classList.toggle("active", d.ccOn);
+  d.sync.ccOn = d.ccOn;
+  d.engine.applyCc();
+  sendStateSoon();
+}
+async function fetchTitle(url) {
+  try {
+    const r = await fetch("https://www.youtube.com/oembed?url=" + encodeURIComponent(url) + "&format=json");
+    if (r.ok) return (await r.json()).title || "";
+  } catch (e) {}
+  return "";
+}
+// v6 load: resident embed player per deck (no youtube.com tab, so no
+// watch-page ads). The console monitor and the output player both sync
+// to the shared syncData; the output player carries the audio.
+async function loadDeck(i, raw) {
+  const d = decks[i];
+  const id = ytvjVid(raw);
+  if (!id || id.length < 6) { d.statusEl.textContent = "URLを入れてね"; return; }
+  d.id = id; d.url = "https://www.youtube.com/watch?v=" + id;
+  d.statusEl.textContent = "読み込み中…";
+  const saved = await chrome.storage.local.get("v_" + id);
+  if (saved["v_" + id]) { d.sourceBpm = saved["v_" + id].sourceBpm || d.sourceBpm; d.cues = saved["v_" + id].cues || {}; d.srcInput.value = d.sourceBpm; }
+  d.sync = { id, currentTime: 0, baseTime: Date.now(), rate: effRate(d), paused: false, duration: 0, volume: d.volume, muted: d.muted, ccOn: d.ccOn, fx: d.fx, loop: null, loopStart: 0, loopEnd: 0 };
+  d._freshLoad = true;
+  d.iframe.style.display = "block";
+  d.engine.load(id, 0);
+  applyFx(i);
+  d.title = await fetchTitle(d.url);
+  d.titleEl.textContent = d.title || d.url;
+  pushHistory(d);
+  d.rateEl.textContent = effRate(d).toFixed(4) + "x";
+  sendState();
+  d.statusEl.textContent = "ロード完了";
+  if (lsArmed()) { lsSend({ type: "prefetch", id }); if (i === lsTarget) lsSend({ type: "video", id }); }
+}
+function pushHistory(d) {
+  history = history.filter(h => h.id !== d.id);
+  history.unshift({ id: d.id, url: d.url, title: d.title || d.url, sourceBpm: d.sourceBpm, ts: Date.now() });
+  history = history.slice(0, 100);
+  chrome.storage.local.set({ ytjHistory: history });
+  renderHistory();
+}
+function renderHistory() {
+  const box = $("#historyList"); box.innerHTML = "";
+  if (!history.length) { box.innerHTML = "<p style='color:#b9b9c6'>まだ履歴がないよ。LOADするとここに溜まる。</p>"; return; }
+  history.forEach(h => {
+    const div = document.createElement("div"); div.className = "hist-item";
+    div.innerHTML = `<div class="t"></div><div class="u"></div>
+      <div>${[0,1,2,3].map(i=>`<button data-deck="${i}">D${i+1}へ</button>`).join(" ")} <button data-del="1">削除</button></div>`;
+    div.querySelector(".t").textContent = h.title;
+    div.querySelector(".u").textContent = h.url;
+    div.querySelectorAll("[data-deck]").forEach(b => b.onclick = () => {
+      const i = parseInt(b.dataset.deck);
+      while (decks.length <= i) addDeck();
+      decks[i].urlInput.value = h.url; decks[i].sourceBpm = h.sourceBpm || decks[i].sourceBpm; decks[i].srcInput.value = decks[i].sourceBpm;
+      loadDeck(i, h.url);
+    });
+    div.querySelector("[data-del]").onclick = () => { history = history.filter(x => x.id !== h.id); chrome.storage.local.set({ ytjHistory: history }); renderHistory(); };
+    box.appendChild(div);
+  });
+}
+let selectedDeck = -1;
+function selectDeck(i) {
+  selectedDeck = (selectedDeck === i) ? -1 : i;
+  applyDeckLayout();
+}
+function applyDeckLayout() {
+  const grid = $("#decks");
+  decks.forEach((d, j) => d.el.classList.toggle("selected-deck", j === selectedDeck));
+  if (selectedDeck < 0 || !window.matchMedia("(min-width:1251px)").matches) { grid.style.gridTemplateColumns = ""; return; }
+  grid.style.gridTemplateColumns = decks.map((_, j) => (j === selectedDeck ? "1.9fr" : "1fr")).join(" ");
+}
+window.addEventListener("resize", applyDeckLayout);
+function refreshMix() {
+  activeDeck = maxEffDeck();
+  decks.forEach((d, i) => {
+    const eff = ytvjEffOpacity(mix, i);
+    d.el.classList.toggle("onair-deck", eff > 0.02);
+    const val = document.querySelector(`[data-mchval="${i}"]`);
+    if (val) val.textContent = Math.round(eff * 100) + "%";
+  });
+  scheduleAudio();
+  sendStateSoon();
+}
+function syncMixerUI() {
+  decks.forEach((d, i) => {
+    const s = document.querySelector(`[data-mch="${i}"]`);
+    if (s) s.value = Math.round(mix.ch[i] * 100);
+    document.querySelectorAll(`[data-assign="${i}"]`).forEach((b) => b.classList.toggle("active", b.dataset.assignVal === mix.assign[i]));
+    const bs = document.querySelector(`[data-blend="${i}"]`);
+    if (bs) bs.value = d.fx.blend;
+    const cs = document.querySelector(`[data-chroma="${i}"]`);
+    if (cs) cs.value = d.fx.chromaK;
+  });
+  const xf = $("#xfader"); if (xf) xf.value = Math.round(mix.xf * 100);
+}
+const BLEND_OPTIONS = [
+  ["normal", "通常"], ["screen", "スクリーン"], ["multiply", "乗算"],
+  ["difference", "差分"], ["overlay", "オーバーレイ"], ["lighten", "明るく比較"],
+  ["darken", "暗く比較"], ["chroma-green", "クロマ緑"], ["chroma-blue", "クロマ青"]
+];
+function buildMixer() {
+  const wrap = $("#mixerChannels");
+  wrap.innerHTML = decks.map((d, i) => `
+    <div class="mch">
+      <div class="mchName" style="color:${COLORS[i]}">DECK ${i + 1}</div>
+      <input type="range" min="0" max="100" value="${Math.round(mix.ch[i] * 100)}" data-mch="${i}">
+      <div class="mchVal" data-mchval="${i}">0%</div>
+      <div class="assignRow">
+        <button data-assign="${i}" data-assign-val="A">A</button>
+        <button data-assign="${i}" data-assign-val="T">T</button>
+        <button data-assign="${i}" data-assign-val="B">B</button>
+      </div>
+      <div class="blendRow">
+        <select class="blendSel" data-blend="${i}" title="合成モード">${BLEND_OPTIONS.map(([v, l]) => `<option value="${v}"${d.fx.blend === v ? " selected" : ""}>${l}</option>`).join("")}</select>
+        <input type="range" class="chromaRange" data-chroma="${i}" min="0" max="100" value="${d.fx.chromaK}" title="クロマキーの強さ">
+      </div>
+    </div>`).join("");
+  wrap.querySelectorAll("[data-mch]").forEach((s) => {
+    s.oninput = () => { mix.ch[+s.dataset.mch] = +s.value / 100; refreshMix(); };
+  });
+  wrap.querySelectorAll("[data-blend]").forEach((s) => {
+    s.onchange = () => { decks[+s.dataset.blend].fx.blend = s.value; applyFx(+s.dataset.blend); };
+  });
+  wrap.querySelectorAll("[data-chroma]").forEach((s) => {
+    s.oninput = () => { decks[+s.dataset.chroma].fx.chromaK = +s.value; applyFx(+s.dataset.chroma); };
+  });
+  wrap.querySelectorAll("[data-assign]").forEach((b) => {
+    b.onclick = () => { mix.assign[+b.dataset.assign] = b.dataset.assignVal; syncMixerUI(); refreshMix(); };
+  });
+  $("#xfader").oninput = (e) => { mix.xf = +e.target.value / 100; refreshMix(); };
+  syncMixerUI();
+}
+function addDeck() {
+  if (decks.length >= 4) return;
+  makeDeck(decks.length);
+  buildMixer();
+  refreshMix();
+  sendStateSoon();
+}
+function playPause(i, play) {
+  // Pause is a syncData flag: the console monitor pauses for real and the
+  // output player freeze-pauses on the same flag, so both stop together.
+  const d = decks[i];
+  lsManual(i);
+  rebase(d, { paused: !play });
+  sendState();
+}
+function seekTo(i, t) {
+  const d = decks[i];
+  lsManual(i);
+  rebase(d, { currentTime: Math.max(0, t) });
+  sendState();
+}
+function nudge(i, ms) { seekTo(i, posOf(decks[i]).pos + ms / 1000); }
+function ejectDeck(i) {
+  const d = decks[i];
+  d.id = null;
+  d.sync = { id: null, currentTime: 0, baseTime: Date.now(), rate: 1, paused: false, duration: 0, volume: d.volume, muted: d.muted, ccOn: d.ccOn, fx: d.fx, loop: null, loopStart: 0, loopEnd: 0 };
+  d.player.stopVideo();
+  d.iframe.style.display = "none";
+  d.titleEl.textContent = "";
+  d.urlInput.value = "";
+  d.progFill.style.width = "0%";
+  d.timeEl.textContent = "0:00 / 0:00";
+  d.cues = { 1: null, 2: null, 3: null, 4: null };
+  sendState();
+}
+function barAlign(i) {
+  const d = decks[i];
+  const bar = 240 / d.sourceBpm;
+  seekTo(i, Math.max(0, d.phaseRef + Math.floor((posOf(d).pos - d.phaseRef) / bar) * bar));
+}
+function setLoop(i, beats) {
+  const d = decks[i];
+  if (beats) {
+    const start = posOf(d).pos;
+    const len = beats * 60 / d.sourceBpm;
+    rebase(d, { loop: { start, beats }, loopStart: start, loopEnd: start + len });
+  } else rebase(d, { loop: null, loopStart: 0, loopEnd: 0 });
+  sendState();
+}
+// Loop wrap is a syncData operation (console-owned): when the expected
+// position crosses loopEnd, rebase to loopStart. Each player also checks
+// its own position locally, so the wrap never overshoots visibly.
+setInterval(() => {
+  decks.forEach(d => {
+    if (!d.sync.id || d.sync.paused || !d.sync.loop || !d.sync.loopEnd) return;
+    if (ytvjExpected(d.sync, Date.now()) >= d.sync.loopEnd) {
+      rebase(d, { currentTime: d.sync.loopStart });
+      sendState();
+    }
+  });
+}, 100);
+// Duration discovery: fill syncData.duration from the monitor player so
+// extrapolation clamps and the progress bar is right in both windows.
+setInterval(() => {
+  decks.forEach(d => {
+    if (d.sync.id && !d.sync.duration && d.player.duration > 0) { d.sync.duration = d.player.duration; sendStateSoon(); }
+    // Live diagnostics: player state as the bridge sees it. Lets the
+    // user report exact values (muted? volume? buffering?) after a
+    // skip instead of describing symptoms from memory.
+    if (d.sync.id && d.player.domState) {
+      const ds = d.player.domState;
+      d.statusEl.textContent = `rs${ds.readyState} ${ds.seeking ? "seek中" : ds.paused ? "停止" : "再生"} muted:${ds.muted ? "YES" : "no"} vol:${Number(ds.volume).toFixed(2)} 着地:${d._lastSeekMs || "-"}ms`;
+    }
+  });
+}, 500);
+
+// Beat / progress display: rAF-aligned direct DOM updates (the approach
+// youtube-vj uses for its seek bar), so motion stays frame-smooth.
+(function beatLoop() {
+  decks.forEach(d => {
+    const p = posOf(d);
+    // Unified play/pause toggle reflects the deck's current state.
+    if (d.toggleBtn) {
+      const label = d.sync.paused ? "▶" : "⏸";
+      if (d.toggleBtn.textContent !== label) d.toggleBtn.textContent = label;
+      d.toggleBtn.classList.toggle("active", !d.sync.paused);
+    }
+    if (p.duration > 0) d.progFill.style.width = Math.min(100, p.pos / p.duration * 100) + "%";
+    d.timeEl.textContent = ytvjFmt(p.pos) + " / " + ytvjFmt(p.duration);
+  });
+  requestAnimationFrame(beatLoop);
+})();
+
+// ---- Monitor seek freeze-frame ----
+// The console captures its own tab (warm stream) and keeps a rolling
+// last-good frame per monitor. On seek, the frame covers the monitor
+// instantly so seek buffering (black frame) never shows on the Deck.
+const monSnapVideo = document.createElement("video");
+monSnapVideo.muted = true; monSnapVideo.playsInline = true;
+let monSnapStream = null, monSnapStarting = null;
+async function ensureMonSnapStream() {
+  if (monSnapStream) return true;
+  if (monSnapStarting) return monSnapStarting;
+  monSnapStarting = (async () => {
+    try {
+      const tab = await chrome.tabs.getCurrent();
+      const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id });
+      monSnapStream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { mandatory: { chromeMediaSource: "tab", chromeMediaSourceId: streamId, maxWidth: 2560, maxHeight: 1440, maxFrameRate: 30 } } });
+      monSnapVideo.srcObject = monSnapStream;
+      await monSnapVideo.play();
+      return true;
+    } catch (e) { monSnapStream = null; return false; }
+    finally { monSnapStarting = null; }
+  })();
+  return monSnapStarting;
+}
+function monCaptureFrame(d) {
+  if (!monSnapStream || !monSnapVideo.videoWidth || !d.monCanvas) return;
+  const r = d.iframe.getBoundingClientRect();
+  if (!r.width) return;
+  if (!d.monLast) d.monLast = document.createElement("canvas");
+  const sx = monSnapVideo.videoWidth / innerWidth, sy = monSnapVideo.videoHeight / innerHeight;
+  const c = d.monLast;
+  c.width = Math.max(2, Math.round(r.width));
+  c.height = Math.max(2, Math.round(r.height));
+  c.getContext("2d").drawImage(monSnapVideo, r.left * sx, r.top * sy, r.width * sx, r.height * sy, 0, 0, c.width, c.height);
+  d._monLastAt = Date.now();
+}
+function drawSnapToMon(d) {
+  if (!d._snapImg || !d.monCanvas) return false;
+  d.monCanvas.width = d._snapImg.naturalWidth;
+  d.monCanvas.height = d._snapImg.naturalHeight;
+  d.monCanvas.getContext("2d").drawImage(d._snapImg, 0, 0);
+  d.monCanvas.style.display = "block";
+  return true;
+}
+function monSeekFreeze(i) {
+  const d = decks[i];
+  if (!d || !d.monCanvas || d.sync.paused) return;
+  ensureMonSnapStream();
+  // Prefer the bridge's press-moment frame; fall back to the rolling
+  // tabCapture frame until the first bridge snapshot arrives.
+  if (!drawSnapToMon(d) && d.monLast && d._monLastAt) {
+    d.monCanvas.width = d.monLast.width;
+    d.monCanvas.height = d.monLast.height;
+    d.monCanvas.getContext("2d").drawImage(d.monLast, 0, 0);
+    d.monCanvas.style.display = "block";
+  }
+  d._monFrozen = true;
+  clearTimeout(d._monFreezeTimer);
+  // Safety release only; normal release is seek landing (onSeekEnd).
+  d._monFreezeTimer = setTimeout(() => monSeekUnfreeze(i), 6000);
+}
+function monSeekUnfreeze(i) {
+  const d = decks[i];
+  if (!d || !d.monCanvas) return;
+  d._monFrozen = false;
+  d.monCanvas.style.display = "none";
+}
+// tabCapture needs an extension invocation; retry capture setup on user
+// gestures so a console reopened without an action click recovers.
+document.addEventListener("pointerdown", () => { ensureMonSnapStream(); bc.postMessage({ t: "gesture" }); });
+setInterval(() => {
+  if (!decks.some(d => d.id)) return;
+  ensureMonSnapStream();
+  decks.forEach(d => {
+    if (!d.id || d.sync.paused || d._monFrozen) return;
+    const ds = d.player.domState;
+    if (ds && (ds.seeking || ds.readyState < 3)) return;
+    monCaptureFrame(d);
+  });
+}, 200);
+
+// ---- LipSync (audio-matching sync via local bridge) ----
+// The bridge (lipsync-bridge/bridge.py) matches DJ output audio against
+// the MV reference and streams a 30Hz clock. While tracking with enough
+// confidence the clock is master: syncData.rate follows it and position
+// rebases only when the error is meaningful, so the sync engine's own
+// rate-bending just absorbs residuals. Low confidence leaves syncData
+// untouched (manual SYNC keeps working).
+let lsWs = null, lsTarget = -1, lsHoldUntil = 0, lsLastClockAt = 0;
+let lsCalibMs = 0, lsLastPosRebase = 0, lsJumpCount = 0, lsRateSmooth = 1;
+function lsArmed() { return lsTarget >= 0; }
+function lsSend(o) { if (lsWs && lsWs.readyState === 1) lsWs.send(JSON.stringify(o)); }
+function lsSetDot(s) { const el = document.querySelector("#lsDot"); if (el) el.className = "lsDot " + s; }
+function lsConnect() {
+  if (lsWs) return;
+  try { lsWs = new WebSocket("ws://127.0.0.1:8765"); } catch (e) { lsWs = null; return; }
+  lsWs.onopen = () => {
+    lsSetDot("on");
+    lsSend({ type: "subscribe" });
+    const d = decks[lsTarget];
+    if (d && d.id) lsSend({ type: "video", id: d.id });
+  };
+  lsWs.onmessage = ev => {
+    try {
+      const m = JSON.parse(ev.data);
+      if (m.type === "clock") lsOnClock(m);
+      else if (m.type === "status") { const d = decks[lsTarget]; if (d) d.lsStateEl.textContent = m.msg; }
+    } catch (e) {}
+  };
+  lsWs.onclose = () => { lsWs = null; lsSetDot("off"); if (lsArmed()) setTimeout(lsConnect, 3000); };
+  lsWs.onerror = () => { try { lsWs.close(); } catch (e) {} };
+}
+function lsSetTarget(i) {
+  decks.forEach((x, j) => {
+    x.lipsync = j === i;
+    if (x.lsBtn) { x.lsBtn.textContent = x.lipsync ? "LIPSYNC ON" : "LIPSYNC OFF"; x.lsBtn.classList.toggle("active", x.lipsync); }
+    if (!x.lipsync && x.lsStateEl) x.lsStateEl.textContent = "-";
+  });
+  lsTarget = i;
+  lsHoldUntil = Date.now() + 500; // ignore stale clocks from the old target
+  lsJumpCount = 0;
+  lsRateSmooth = decks[i] ? decks[i].sync.rate : 1;
+  const d = decks[i];
+  if (d) { d.lsStateEl.textContent = "接続中…"; if (d.id) lsSend({ type: "video", id: d.id }); }
+}
+function toggleLipsync(i) {
+  if (lsTarget === i) {
+    lsTarget = -1;
+    const d = decks[i];
+    d.lipsync = false;
+    d.lsBtn.textContent = "LIPSYNC OFF"; d.lsBtn.classList.remove("active");
+    d.lsStateEl.textContent = "-"; d.lsConfFill.style.width = "0%";
+    if (lsWs) { lsWs.close(); lsWs = null; }
+    lsSetDot("off");
+    return;
+  }
+  lsSetTarget(i);
+  lsConnect();
+}
+function lsManual(i) {
+  // Manual transport ops win briefly; ask the bridge to re-search.
+  if (i === lsTarget) { lsHoldUntil = Date.now() + 3000; lsSend({ type: "relock" }); }
+}
+function lsOnClock(m) {
+  lsLastClockAt = Date.now();
+  const d = decks[lsTarget];
+  if (!d || !d.id) return;
+  const now = Date.now();
+  d.lsConfFill.style.width = Math.round(Math.min(1, m.conf || 0) * 100) + "%";
+  d.lsStateEl.textContent = m.state === "track" ? (m.playing ? "追従中" : "DJ停止中") : "探索中…";
+  if (now < lsHoldUntil) return;
+  if (m.state !== "track" || (m.conf || 0) < 0.4) return;
+  const target = m.pos + lsCalibMs / 1000;
+  if (!m.playing) {
+    if (!d.sync.paused) { rebase(d, { paused: true }); sendState(); }
+    return;
+  }
+  const err = target - ytvjExpected(d.sync, now);
+  lsRateSmooth += (m.rate - lsRateSmooth) * 0.3;
+  const rateT = lsRateSmooth * (d.trim / 100);
+  if (Math.abs(err) > 0.6) {
+    // Require two consecutive clocks agreeing on a big jump, so one
+    // noisy correlation peak cannot yank the deck.
+    if (++lsJumpCount < 2) return;
+    lsJumpCount = 0;
+    rebase(d, { currentTime: Math.max(0, target), rate: rateT, paused: false });
+    sendState();
+    lsLastPosRebase = now;
+    return;
+  }
+  lsJumpCount = 0;
+  let patch = null;
+  if (d.sync.paused) patch = { paused: false };
+  if (Math.abs(d.sync.rate - rateT) > 0.002) patch = Object.assign({}, patch, { rate: rateT });
+  if (Math.abs(err) > 0.08 && now - lsLastPosRebase >= 1000) {
+    patch = Object.assign({}, patch, { currentTime: Math.max(0, target) });
+    lsLastPosRebase = now;
+  }
+  if (patch) { rebase(d, patch); sendStateSoon(); }
+}
+setInterval(() => {
+  if (!lsArmed()) return;
+  if (lsWs && lsWs.readyState === 1 && lsLastClockAt && Date.now() - lsLastClockAt > 1500) {
+    lsSetDot("lost");
+    const d = decks[lsTarget];
+    if (d) d.lsStateEl.textContent = "ブリッジ喪失";
+  } else if (lsWs && lsWs.readyState === 1) lsSetDot("on");
+}, 1000);
+chrome.storage.local.get("lsCalibMs").then(s => {
+  lsCalibMs = s.lsCalibMs || 0;
+  const sl = document.querySelector("#lsCalib");
+  if (sl) { sl.value = lsCalibMs; document.querySelector("#lsCalibVal").textContent = lsCalibMs + "ms"; }
+});
+document.querySelector("#lsCalib").addEventListener("input", e => {
+  lsCalibMs = parseInt(e.target.value);
+  document.querySelector("#lsCalibVal").textContent = lsCalibMs + "ms";
+  chrome.storage.local.set({ lsCalibMs });
+});
+
+// ---- Extension update automation ----
+// update.bat extracts a new zip over the extension folder and serves the
+// new version on http://127.0.0.1:18765/version for ~90s. The console
+// polls it; on a version change it reloads the extension and the
+// background worker reopens the console. The header button does the
+// same reload manually.
+let updReloading = false;
+async function reloadExtension() {
+  if (updReloading) return;
+  updReloading = true;
+  await chrome.storage.local.set({ reopenConsole: true });
+  chrome.runtime.reload();
+}
+document.querySelector("#reloadExtBtn").onclick = reloadExtension;
+// Update badge: poll the release repo's version.txt; when a newer
+// version exists, tell the user to run update.bat (which fetches it).
+const UPD_VERSION_URL = "https://raw.githubusercontent.com/KantaKoba/yt-vj-extension/main/version.txt";
+async function checkUpdateBadge() {
+  try {
+    const r = await fetch(UPD_VERSION_URL, { cache: "no-store" });
+    if (!r.ok) return;
+    const v = (await r.text()).trim();
+    if (v && v !== chrome.runtime.getManifest().version && !updReloading) {
+      document.querySelector("#updStatus").textContent = `更新あり v${v}（update.batで更新）`;
+    }
+  } catch (e) { /* offline: no badge */ }
+}
+checkUpdateBadge();
+setInterval(checkUpdateBadge, 60000);
+setInterval(async () => {
+  if (updReloading) return;
+  try {
+    const r = await fetch("http://127.0.0.1:18765/version", { cache: "no-store" });
+    if (!r.ok) return;
+    const v = (await r.text()).trim();
+    if (v && v !== chrome.runtime.getManifest().version) {
+      document.querySelector("#updStatus").textContent = `更新を検出 v${v} → 再読込中…`;
+      reloadExtension();
+    }
+  } catch (e) { /* update server not running: normal state */ }
+}, 5000);
+
+// Keyboard shortcuts (ignored while typing in inputs).
+document.addEventListener("keydown", e => {
+  const tag = (e.target.tagName || "").toLowerCase();
+  if (tag === "input" || tag === "textarea" || tag === "select") { if (e.key === "Escape") e.target.blur(); return; }
+  const i = activeDeck;
+  if (["1", "2", "3", "4"].includes(e.key)) { const n = parseInt(e.key) - 1; if (decks[n]) { activeDeck = n; selectDeck(n); } }
+  else if (e.key === " ") { e.preventDefault(); playPause(i, decks[i].sync.paused); }
+  else if (e.key.toLowerCase() === "s") toggleSync(i);
+  else if (e.key.toLowerCase() === "f") tapSync(i);
+  else if (e.key.toLowerCase() === "v") tapBpm(i);
+  else if (e.key === "ArrowLeft") nudge(i, e.shiftKey ? -100 : e.altKey ? -5000 : -1000);
+  else if (e.key === "ArrowRight") nudge(i, e.shiftKey ? 100 : e.altKey ? 5000 : 1000);
+  else if (e.key.toLowerCase() === "b") $("#blackoutBtn").click();
+  else if (e.key.toLowerCase() === "g") barAlign(i);
+  else if (e.key.toLowerCase() === "m") toggleMute(i);
+  else if (e.key.toLowerCase() === "t") $("#tapBtn").click();
+  else if (e.key.toLowerCase() === "z") { mix.xf = Math.max(0, mix.xf - 0.05); syncMixerUI(); refreshMix(); }
+  else if (e.key.toLowerCase() === "x") { mix.xf = Math.min(1, mix.xf + 0.05); syncMixerUI(); refreshMix(); }
+  else if (e.key.toLowerCase() === "h") $("#historyDrawer").classList.toggle("open");
+  else if (e.key.toLowerCase() === "l") { const seq = [4, 8, 16, 0]; const cur = decks[i].sync.loop ? decks[i].sync.loop.beats : 0; setLoop(i, seq[(seq.indexOf(cur) + 1) % seq.length]); }
+  else if (e.key === "?") $("#keyHelp").classList.toggle("open");
+});
+
+// Header controls
+$("#targetBpm").addEventListener("input", e => {
+  targetBpm = parseFloat(e.target.value) || targetBpm;
+  chrome.storage.local.set({ targetBpm });
+  decks.forEach((d, i) => applyDeck(i));
+});
+let taps = [];
+$("#tapBtn").onclick = () => {
+  const now = performance.now(); taps = taps.filter(t => now - t < 3000); taps.push(now);
+  if (taps.length > 1) {
+    targetBpm = Math.round(60000 / ((taps[taps.length-1] - taps[0]) / (taps.length - 1)) * 10) / 10;
+    $("#targetBpm").value = targetBpm;
+    chrome.storage.local.set({ targetBpm });
+    decks.forEach((d, i) => applyDeck(i));
+  }
+};
+$("#blackoutBtn").onclick = () => { blackout = !blackout; $("#blackoutBtn").classList.toggle("active", blackout); sendStateSoon(); };
+$("#fallbackBtn").onclick = () => { fallback = !fallback; $("#fallbackBtn").classList.toggle("active", fallback); sendStateSoon(); };
+$("#labelBtn").onclick = () => { showLabel = !showLabel; sendStateSoon(); };
+$("#cropBtn").onclick = () => { crop = !crop; $("#cropBtn").classList.toggle("active", crop); $("#previewStage").classList.toggle("crop", crop); sendStateSoon(); };
+$("#reloadOutBtn").onclick = () => { bc.postMessage({ t: "reloadAll" }); sendState(); };
+$("#pvCaptureBtn").onclick = async () => {
+  const v = $("#pvVideo");
+  const attach = async stream => {
+    v.srcObject = stream;
+    await v.play();
+    $("#pvCaptureBtn").style.display = "none";
+    stream.getVideoTracks()[0].addEventListener("ended", () => { $("#pvCaptureBtn").style.display = ""; });
+  };
+  // First choice: tabCapture of the output tab. No picker and no floating
+  // "sharing" bar on either screen. Falls back to the picker if unavailable.
+  try {
+    const tabs = await chrome.tabs.query({ url: chrome.runtime.getURL("output.html") });
+    if (!tabs.length) throw new Error("output tab not found");
+    const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tabs[0].id });
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { mandatory: { chromeMediaSource: "tab", chromeMediaSourceId: streamId, maxWidth: 1920, maxHeight: 1080, maxFrameRate: 60 } }
+    });
+    await attach(stream);
+    return;
+  } catch (e) { /* fall through to the picker */ }
+  try {
+    const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+    await attach(stream);
+  } catch (e) { /* user cancelled the picker */ }
+};
+$("#previewBtn").onclick = () => {
+  previewOn = !previewOn;
+  $("#previewBtn").textContent = previewOn ? "プレビュー ON" : "プレビュー OFF";
+  $("#previewBtn").classList.toggle("active", previewOn);
+  $("#previewBox").style.display = previewOn ? "" : "none";
+};
+$("#historyBtn").onclick = () => $("#historyDrawer").classList.toggle("open");
+$("#histClose").onclick = () => $("#historyDrawer").classList.remove("open");
+$("#histClear").onclick = () => { history = []; chrome.storage.local.set({ ytjHistory: history }); renderHistory(); };
+$("#keyHelpBtn").onclick = () => $("#keyHelp").classList.toggle("open");
+$("#keyHelpClose").onclick = () => $("#keyHelp").classList.remove("open");
+
+async function openOutputTab() {
+  // Output opens as its own app-style window (OBS capture target).
+  const url = chrome.runtime.getURL("output.html");
+  const tabs = await chrome.tabs.query({ url }).catch(() => []);
+  if (tabs.length && tabs[0].windowId != null) {
+    await chrome.windows.update(tabs[0].windowId, { focused: true }).catch(() => {});
+    bc.postMessage({ t: "hello" });
+    return;
+  }
+  // Place the output window on the external display when one exists.
+  let placed = false;
+  try {
+    const displays = await chrome.system.display.getInfo();
+    const ext = displays.find((d) => !d.isPrimary) || (displays.length > 1 ? displays[1] : null);
+    if (ext) {
+      const win = await chrome.windows.create({ url, type: "popup", left: ext.bounds.left, top: ext.bounds.top, width: 1280, height: 760 });
+      await chrome.windows.update(win.id, { state: "fullscreen" }).catch(() => {});
+      placed = true;
+    }
+  } catch (e) { /* fall through */ }
+  if (!placed) {
+    const win = await chrome.windows.create({ url, type: "popup", width: 1280, height: 760 }).catch(() => null);
+    if (win) await chrome.windows.update(win.id, { state: "fullscreen" }).catch(() => {});
+  }
+  setTimeout(() => bc.postMessage({ t: "hello" }), 800);
+}
+$("#openOutputBtn").onclick = openOutputTab;
+// Closing the console leaves the output window showing its last state;
+// reopening the console re-syncs it via the heartbeat.
+
+// Init: all 4 decks, restore target + history, ensure the output tab exists.
+// Single-instance: close any other console tabs (stale windows from
+// reloads), so updates never accumulate tabs.
+(async () => {
+  try {
+    const me = await chrome.tabs.getCurrent();
+    const tabs = await chrome.tabs.query({ url: chrome.runtime.getURL("console.html") });
+    for (const t of tabs) { if (!me || t.id !== me.id) await chrome.tabs.remove(t.id).catch(() => {}); }
+  } catch (e) {}
+})();
+document.querySelector("#verBadge").textContent = "現在 v" + chrome.runtime.getManifest().version;
+chrome.storage.local.get(["targetBpm", "ytjHistory"], out => {
+  if (out.targetBpm) { targetBpm = out.targetBpm; $("#targetBpm").value = targetBpm; }
+  history = out.ytjHistory || [];
+  makeDeck(0); makeDeck(1); makeDeck(2); makeDeck(3);
+  buildMixer();
+  $("#previewStage").classList.toggle("crop", crop);
+  refreshMix();
+  renderHistory();
+  decks.forEach((d, i) => applyDeck(i));
+  openOutputTab();
+});

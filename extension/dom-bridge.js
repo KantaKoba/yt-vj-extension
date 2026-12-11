@@ -1,0 +1,140 @@
+// DOM bridge: runs inside YouTube embed frames (content script).
+// The parent extension page sends syncData; this script runs the
+// correction loop at rAF rate directly on the <video> element:
+// synchronous position reads, continuous playbackRate bending, and
+// immediate seeks. This removes the IFrame postMessage round-trip and
+// the 150ms parent tick from the skip-reflection path.
+// Clean-room implementation of the direct-DOM control idea.
+(() => {
+  if (!/youtube(-nocookie)?\.com$/.test(location.hostname)) return;
+  if (!location.pathname.startsWith("/embed/")) return;
+  let video = null;
+  let sync = null;
+  let lastSeekAt = 0;
+  let lastSeekTarget = null;
+  let lastReport = 0;
+  let seekingSince = 0;
+
+  function report(extra) {
+    if (!video) return;
+    window.parent.postMessage(Object.assign({
+      ytvjDom: 1, type: "state",
+      pos: video.currentTime, paused: video.paused,
+      readyState: video.readyState, duration: video.duration || 0,
+      seeking: !!video.seeking, rate: video.playbackRate,
+      muted: !!video.muted, volume: video.volume, ended: !!video.ended
+    }, extra || {}), "*");
+  }
+  // Frame snapshot for the parent's freeze cover. Captured here, in
+  // the embed frame, synchronously BEFORE a seek/pause lands, so the
+  // parent can hold the exact frame from the moment of the press
+  // instead of YouTube's black buffering frame. MSE-fed video draws
+  // to canvas without tainting it; failures are ignored (the parent
+  // falls back to its tabCapture frame).
+  const snapCanvas = document.createElement("canvas");
+  let lastSnapAt = 0;
+  function sendSnap() {
+    if (!video || !video.videoWidth) return;
+    try {
+      const w = Math.min(1280, video.videoWidth);
+      const h = Math.max(2, Math.round(w * video.videoHeight / video.videoWidth));
+      snapCanvas.width = w; snapCanvas.height = h;
+      snapCanvas.getContext("2d").drawImage(video, 0, 0, w, h);
+      window.parent.postMessage({ ytvjDom: 1, type: "snap", data: snapCanvas.toDataURL("image/jpeg", 0.85) }, "*");
+      lastSnapAt = Date.now();
+    } catch (e) { if (!sendSnap._errReported) { sendSnap._errReported = true; report({ snapErr: String(e && e.message || e) }); } }
+  }
+  function hello() {
+    window.parent.postMessage({ ytvjDom: 1, type: "hello" }, "*");
+    report();
+  }
+  function findVideo() {
+    const v = document.querySelector("video");
+    if (v && v !== video) {
+      video = v;
+      video.addEventListener("seeking", () => report());
+      video.addEventListener("seeked", () => report());
+      hello();
+    }
+  }
+  findVideo();
+  const finder = setInterval(() => { findVideo(); if (video) clearInterval(finder); }, 200);
+
+  window.addEventListener("message", e => {
+    const d = e.data;
+    if (!d || d.ytvjDom !== 1) return;
+    if (d.cmd === "ping") hello();
+    if (d.cmd === "sync") sync = d.sync;
+  });
+
+  function expected(now) {
+    if (!sync || !sync.id) return 0;
+    if (sync.paused) return sync.currentTime || 0;
+    let t = (sync.currentTime || 0) + (now - (sync.baseTime || now)) / 1000 * (sync.rate || 1);
+    if (sync.duration > 0) t = Math.min(t, sync.duration);
+    return Math.max(0, t);
+  }
+
+  function loop() {
+    requestAnimationFrame(loop);
+    if (!video || !sync || !sync.id) return;
+    if (document.querySelector(".ad-showing")) return; // never fight an ad
+    const now = Date.now();
+    const exp = expected(now);
+    if (sync.paused) {
+      if (!video.paused) { sendSnap(); video.pause(); }
+      // Loose threshold while paused: seeking for a few frames of
+      // drift only adds buffering that the resume then waits on.
+      if (Math.abs(video.currentTime - exp) > 0.25 && now - lastSeekAt > 300 && video.readyState >= 2) {
+        sendSnap();
+        video.currentTime = exp;
+        lastSeekAt = now;
+      }
+    } else {
+      if (video.paused && video.readyState >= 2) { const p = video.play(); if (p) p.catch(() => {}); }
+      // Seek discipline (learned from the original youtube-vj): never
+      // seek into an in-flight seek. Re-seeking while YouTube is still
+      // fetching segments restarts the fetch and feels like a full
+      // reload. Only a seek stuck for 2.5s with no data gets retried.
+      if (video.seeking) {
+        if (!seekingSince) seekingSince = now;
+        else if (now - seekingSince > 2500 && video.readyState < 2) {
+          video.currentTime = exp; lastSeekAt = now; lastSeekTarget = exp; seekingSince = now;
+        }
+      } else seekingSince = 0;
+      if (sync.loopEnd > 0 && video.currentTime >= sync.loopEnd && now - lastSeekAt > 300 && !video.seeking) {
+        sendSnap();
+        video.currentTime = sync.loopStart || 0;
+        lastSeekAt = now;
+        lastSeekTarget = sync.loopStart || 0;
+      } else if (!video.seeking) {
+        const diff = exp - video.currentTime;
+        // Original youtube-vj thresholds: seek at >=1.0s diff, strong
+        // rate bend below that (adjustment up to +-1.0, eased curve).
+        if (Math.abs(diff) >= 1.0) {
+          const sameTarget = lastSeekTarget != null && Math.abs(exp - lastSeekTarget) < 0.05 && now - lastSeekAt < 2000;
+          if (!sameTarget && now - lastSeekAt > 300 && video.readyState >= 2) {
+            sendSnap(); // hold the press-moment frame over the seek
+            video.currentTime = exp;
+            lastSeekAt = now;
+            lastSeekTarget = exp;
+            report();
+          }
+        } else {
+          const adiff = Math.abs(diff);
+          const adj = adiff <= 0.015 ? 0 : Math.sign(diff) * Math.pow(Math.min(adiff / 0.5, 1), 0.7);
+          const target = Math.max(0.25, Math.min(2, (sync.rate || 1) * (1 + adj)));
+          if (Math.abs(video.playbackRate - target) > 0.005) video.playbackRate = target;
+        }
+      }
+    }
+    // Rolling snapshot while playing cleanly, so the parent always
+    // has a fresh frame to hold even before the seek snap arrives.
+    if (!sync.paused && !video.seeking && video.readyState >= 3 && now - lastSnapAt > 2000) sendSnap();
+    // While a seek is in flight, report every frame so the parent
+    // can release the freeze cover the moment the landing frame is
+    // present, instead of up to 100ms later.
+    if (video.seeking || now - lastReport > 100) { lastReport = now; report(); }
+  }
+  requestAnimationFrame(loop);
+})();

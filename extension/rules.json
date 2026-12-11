@@ -1,0 +1,1 @@
+[{"action":{"requestHeaders":[{"header":"referer","operation":"set","value":"https://example.com/"}],"type":"modifyHeaders"},"condition":{"regexFilter":"^https://www\\.youtube(-nocookie)?\\.com/embed/.*[?&]ytvj=1","resourceTypes":["sub_frame"]},"id":1,"priority":1}]
