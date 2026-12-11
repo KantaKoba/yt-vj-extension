@@ -167,7 +167,14 @@ for (let i = 0; i < 40; i++) {
   await sleep(100);
 }
 check("audio forced after seek landing", seekHealed);
-check("seek latency shown", await page.evaluate(() => decks[0].statusEl.textContent.includes("着地:") && decks[0].statusEl.textContent.includes("muted:no")));
+// The status line refreshes every 500ms; poll so a just-healed mute
+// is not judged from the previous refresh.
+let latencyShown = false;
+for (let i = 0; i < 15 && !latencyShown; i++) {
+  latencyShown = await page.evaluate(() => decks[0].statusEl.textContent.includes("着地:") && decks[0].statusEl.textContent.includes("muted:no"));
+  if (!latencyShown) await sleep(100);
+}
+check("seek latency shown", latencyShown);
 check("version badge shown", await page.evaluate(() => document.querySelector("#verBadge").textContent.startsWith("現在 v6.")));
 check("beat display removed", await page.evaluate(() => !document.querySelector(".beatdots") && !document.querySelector("#headBeat")));
 // Bridge frame snapshot arrives (press-moment freeze source)
