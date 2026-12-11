@@ -10,6 +10,40 @@ Chrome拡張「YT-VJ BPM Sync」（YouTube MVをDJに合わせて流すVJツー�
 2. 高速化案を期待効果順にランク付けしたリスト（各案：仕組み、期待ms削減、リスク、実装コスト）
 3. 可能なら上位案のプロトタイプ差分（既存テストが通ること）
 
+## コードの入手方法
+
+本体コードは GitHub の公開リポジトリにある。まずここから取得すること：
+
+```bash
+git clone https://github.com/KantaKoba/yt-vj-extension.git
+cd yt-vj-extension
+unzip yt-vj-bpm-sync-extension.zip   # extension/ フォルダが展開される（本体コード）
+cat version.txt                      # 現在のリリースバージョン（例: 6.5.1）
+```
+
+リポジトリの構成：
+
+- `yt-vj-bpm-sync-extension.zip`：拡張本体（展開すると `extension/` 配下に manifest.json、console.js、output.js、shared.js、dom-bridge.js 等）
+- `version.txt`：最新バージョン。拡張のコンソールが60秒ごとにポーリングして更新バッジを出す
+- `update.bat` / `update-extension.ps1`：ユーザー側の更新ツール（zip取得→固定フォルダへ展開→localhostでバージョン配信→コンソールが自己再読込）
+- `tests/`：自動テスト一式（下記）
+- `CLAUDE_CODE_BRIEF.md`：このブリーフ
+
+作業ディレクトリは展開した `extension/` と `tests/` を同じ階層に置くこと（テストは `../extension` を参照する）。
+
+自動テストの実行：
+
+```bash
+cd tests
+npm install
+npx playwright install chromium
+node ext-test.mjs   # 34項目PASSが現状の基準
+```
+
+テストは Playwright で拡張を読み込み、モック埋め込み（実 `<video>` 要素＋Range配信の `mock-media.webm`）に対してブリッジの実経路（シーク、ベンド、静止画、音声自己修復、自動更新検出、単一インスタンス化等）を検証する。実YouTubeへの接続はしない。
+
+変更を加えたら、リリース手順は：`extension/manifest.json` の version を上げ、`extension/` を zip 化して `yt-vj-bpm-sync-extension.zip` を置き換え、`version.txt` を同じバージョンに更新する（ユーザーの update.bat が自動で拾う）。
+
 ## 現在のアーキテクチャ（v6.5.1）
 
 - MV3 Chrome拡張。コンソール窓（操作UI）＋出力窓（OBSキャプチャ対象）。各デッキに YouTube nocookie 埋め込みプレイヤーが常駐（モニター用＋出力用の2台）。
