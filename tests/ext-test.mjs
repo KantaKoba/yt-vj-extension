@@ -111,19 +111,52 @@ const frame = page.frames().find(f => f.url().includes("youtube-nocookie.com/emb
 check("embed frame found", !!frame);
 const mockCt = () => frame.evaluate(() => document.querySelector("video").currentTime);
 
-// +1s skip: mock clock jumps and monitor freeze canvas shows during seek
+// +1s skip: mock clock jumps and monitor freeze canvas shows during seek.
+// Buffered seeks now land in tens of ms, faster than a 50ms poll from the
+// test process, so watch the canvas style in-page instead.
 const before = await mockCt();
+await page.evaluate(() => {
+  window.__sawFreeze = false;
+  const c = decks[0].monCanvas;
+  window.__freezeObs = new MutationObserver(() => { if (c.style.display === "block") window.__sawFreeze = true; });
+  window.__freezeObs.observe(c, { attributes: true, attributeFilter: ["style"] });
+});
 await page.click('.deck [data-n="1000"]');
 let sawFreeze = false;
-for (let i = 0; i < 20; i++) {
-  const disp = await page.evaluate(() => decks[0].monCanvas.style.display);
-  if (disp === "block") { sawFreeze = true; break; }
-  await sleep(50);
+for (let i = 0; i < 60 && !sawFreeze; i++) {
+  // The cover can raise and release inside one engine tick when the
+  // seek lands before the tick runs; the seek trace's cover stamp is
+  // the reliable evidence then.
+  sawFreeze = await page.evaluate(() => window.__sawFreeze === true
+    || decks[0].monCanvas.style.display === "block"
+    || (decks[0]._seekTrace && decks[0]._seekTrace.cover != null)
+    || (window.__ytvjSeekTraces || []).some(r => r.cover != null));
+  if (!sawFreeze) await sleep(100);
 }
+await page.evaluate(() => window.__freezeObs && window.__freezeObs.disconnect());
 check("monitor freeze-frame shown during seek", sawFreeze);
-await sleep(600);
+// Landing: position tracks the shared clock's expected position.
+let landed = false;
+for (let i = 0; i < 60 && !landed; i++) {
+  landed = await page.evaluate(() => {
+    const ds = decks[0].player.domState;
+    return ds && !ds.seeking && Math.abs(ds.pos - ytvjExpected(decks[0].sync, Date.now())) < 0.4;
+  });
+  if (!landed) await sleep(100);
+}
 const after = await mockCt();
-check("+1s skip landed", after - before > 0.7 && after - before < 2.2, `delta=${(after - before).toFixed(2)}s`);
+// Click dispatch latency varies, so judge the jump from the bridge
+// trace (target - from) rather than wall-clock position delta.
+let traceDist = null;
+for (let i = 0; i < 30 && traceDist == null; i++) {
+  traceDist = await page.evaluate(() => {
+    const rows = window.__ytvjSeekTraces || [];
+    const r = [...rows].reverse().find(r => r.dist != null);
+    return r ? r.dist : null;
+  });
+  if (traceDist == null) await sleep(100);
+}
+check("+1s skip landed", landed && traceDist != null && traceDist > 0.4 && traceDist < 1.6, `delta=${(after - before).toFixed(2)}s dist=${traceDist}`);
 let freezeHidden = false;
 for (let i = 0; i < 20; i++) {
   if (await page.evaluate(() => decks[0].monCanvas.style.display !== "block")) { freezeHidden = true; break; }
@@ -202,14 +235,16 @@ for (let i = 0; i < 60; i++) {
 }
 check("video restarts at end", restarted);
 
-// Seek bar click to ~50%
+// Seek bar click to ~50% (wait for duration first: a click before the
+// duration lands seeks to 0)
+await page.waitForFunction(() => decks[0].sync.duration > 0, null, { timeout: 10000 });
 const box = await page.evaluate(() => {
   const r = decks[0].progEl.getBoundingClientRect();
   return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
 });
 await page.mouse.click(box.x, box.y);
-await sleep(700);
-const ct50 = await mockCt();
+let ct50 = 0;
+for (let i = 0; i < 30; i++) { ct50 = await mockCt(); if (ct50 > 25 && ct50 < 35) break; await sleep(100); }
 check("seek bar click seeks to ~50%", ct50 > 25 && ct50 < 35, `ct=${ct50.toFixed(1)}`);
 
 // Blend mode via mixer select

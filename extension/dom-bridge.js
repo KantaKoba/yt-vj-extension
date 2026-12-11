@@ -31,13 +31,12 @@
   // an overshoot instead of a 0.25x backward bend, and the undershoot
   // the conservative share leaves (~0.2-0.3s) instead of a long bend.
   const LEAD_SHARE = 0.7, LEAD_MAX_MS = 600, OVERSHOOT_TOL = 0.05, UNDERSHOOT_TOL = 0.1;
-  let fetchEwma = null, fetchPending = null, leadSeq = 0;
+  let fetchEwma = null, leadSeq = 0;
   function seekVideo(target, origin) {
-    const seq = ++seekSeq, buffered = bufferedAt(target) >= 0;
+    const seq = ++seekSeq;
     video.currentTime = target;
     lastSeekAt = Date.now();
     lastSeekTarget = origin;
-    fetchPending = buffered ? null : { seq, at: T() };
     if (video.requestVideoFrameCallback) {
       const t0 = T();
       const onFrame = (now, md) => {
@@ -155,12 +154,19 @@
       video = v;
       video.addEventListener("seeking", () => { if (trace && !trace.seekingEv) trace.seekingEv = T(); report(); });
       video.addEventListener("seeked", () => {
-        if (fetchPending && fetchPending.seq === seekSeq) {
-          const ms = T() - fetchPending.at;
-          fetchEwma = fetchEwma == null ? ms : fetchEwma * 0.7 + ms * 0.3;
-          fetchPending = null;
+        if (trace && !trace.seeked) {
+          trace.seeked = T(); trace.seekedRs = video.readyState;
+          // Learn the unbuffered fetch time from the trace: it spans
+          // the whole user seek (including any stuck-seek retry),
+          // unlike seq-matched learning, which the retry supersedes
+          // exactly on slow fetches. Learning must not wait for trace
+          // completion: slow landings miss the landReport condition
+          // and the trace ends by timeout.
+          if (trace.ahead < 0 && trace.set) {
+            const ms = trace.seeked - trace.set;
+            fetchEwma = fetchEwma == null ? ms : fetchEwma * 0.7 + ms * 0.3;
+          }
         }
-        if (trace && !trace.seeked) { trace.seeked = T(); trace.seekedRs = video.readyState; }
         report();
       });
       hello();
