@@ -53,14 +53,14 @@
   // epoch ms (timeOrigin + now) so the parent can line them up with
   // its own press/landing/cover events across documents.
   const T = () => performance.timeOrigin + performance.now();
-  let syncRecvAt = 0, trace = null, lastSnapCost = null;
+  let syncRecvAt = 0, syncRecvState = null, trace = null, lastSnapCost = null;
   function bufferedAt(t) {
     const b = video.buffered;
     for (let i = 0; i < b.length; i++) if (t >= b.start(i) && t <= b.end(i) - 0.1) return b.end(i) - t;
     return -1;
   }
   function traceStart(target) {
-    const tr = { recv: syncRecvAt, decide: T(), target, from: video.currentTime, rs: video.readyState, ahead: bufferedAt(target) };
+    const tr = { recv: syncRecvAt, recvState: syncRecvState, decide: T(), target, from: video.currentTime, rs: video.readyState, ahead: bufferedAt(target) };
     if (trace && !trace.sent) sendTrace(true);
     trace = tr;
     return tr;
@@ -179,7 +179,12 @@
     const d = e.data;
     if (!d || d.ytvjDom !== 1) return;
     if (d.cmd === "ping") hello();
-    if (d.cmd === "sync") { sync = d.sync; syncRecvAt = T(); }
+    if (d.cmd === "sync") {
+      // Player state when a changed sync (e.g. a skip) arrived, not on
+      // the periodic resends (trace: why a seek waited).
+      if (video && (!sync || d.sync.baseTime !== sync.baseTime || d.sync.currentTime !== sync.currentTime)) syncRecvState = { rs: video.readyState, seeking: !!video.seeking };
+      sync = d.sync; syncRecvAt = T();
+    }
   });
 
   const SEEK_MIN_BUFFERED = 0.5;

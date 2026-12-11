@@ -1,0 +1,115 @@
+diff -ru ../yt-vj-extension/extension/console.js ext-5c/console.js
+--- ../yt-vj-extension/extension/console.js	2026-12-11 23:02:12.509503992 +0900
++++ ext-5c/console.js	2026-12-11 23:02:51.417075117 +0900
+@@ -946,7 +946,7 @@
+     set: r(b.set), seekingEv: r(b.seekingEv), seeked: r(b.seeked), seekedRs: b.seekedRs,
+     frame: r(b.frame), framePresented: r(b.framePresented), frameErr: b.frameMedia != null ? +(b.frameMedia - b.target).toFixed(3) : null,
+     landReport: r(b.landReport), land: r(tr.land), unfreeze: r(tr.unfreeze), conv: r(tr.conv), mode: tr.bridge ? "seek" : "bend", via: tr.via || null,
+-    lead: b.lead ? +b.lead.toFixed(3) : 0, micro: r(b.micro), recvRs: b.recvState ? b.recvState.rs : null, recvSeeking: b.recvState ? b.recvState.seeking : null,
++    lead: b.lead ? +b.lead.toFixed(3) : 0, micro: r(b.micro), stalledSeek: b.stalledSeek || null, recvRs: b.recvState ? b.recvState.rs : null, recvSeeking: b.recvState ? b.recvState.seeking : null,
+     snapRecv: r(tr.snapRecv), snapShown: r(tr.snapShown)
+   };
+   window.__ytvjSeekTraces.push(row);
+diff -ru ../yt-vj-extension/extension/dom-bridge.js ext-5c/dom-bridge.js
+--- ../yt-vj-extension/extension/dom-bridge.js	2026-12-11 23:02:12.508503952 +0900
++++ ext-5c/dom-bridge.js	2026-12-11 23:02:51.416075076 +0900
+@@ -32,6 +32,17 @@
+   // the conservative share leaves (~0.2-0.3s) instead of a long bend.
+   const LEAD_SHARE = 0.7, LEAD_MAX_MS = 600, OVERSHOOT_TOL = 0.05, UNDERSHOOT_TOL = 0.1;
+   let fetchEwma = null, leadSeq = 0;
++  // Stalled-player seek (plan 5): a playing deck stuck without data
++  // (readyState < 2, not seeking) waits on the wrong spot, so a skip
++  // seeks at once instead of after the stall clears (~5s measured on a
++  // throttled link). Only once the current video has been ready
++  // (readyState >= 2), so the initial load is never seeked into.
++  // At HAVE_NOTHING (the player rebuilding its source, the usual case
++  // measured) currentTime only sets a start position the player
++  // overrides, so the parent is asked to seek via the player API.
++  // An API seek sets no seeking flag, so further ones wait 2.5s unless
++  // the target moves (a new skip) by 1s from where the last one aimed.
++  let sawReady = false, sawReadyId = null, apiSeek = null;
+   function seekVideo(target, origin) {
+     const seq = ++seekSeq;
+     video.currentTime = target;
+@@ -202,6 +213,8 @@
+     if (document.querySelector(".ad-showing")) return; // never fight an ad
+     const now = Date.now();
+     const exp = expected(now);
++    if (sync.id !== sawReadyId) { sawReadyId = sync.id; sawReady = false; }
++    if (video.readyState >= 2 || sync.ready) sawReady = true;
+     if (sync.paused) {
+       if (!video.paused) { sendSnap(); video.pause(); }
+       // Loose threshold while paused: seeking for a few frames of
+@@ -249,7 +262,20 @@
+         if (adiff >= 1.0 || (adiff >= SEEK_MIN_BUFFERED && bufferedAt(exp) >= 0)) {
+           plan = "seek";
+           const sameTarget = lastSeekTarget != null && Math.abs(exp - lastSeekTarget) < 0.05 && now - lastSeekAt < 2000;
+-          if (!sameTarget && now - lastSeekAt > 300 && video.readyState >= 2) {
++          const stalled = video.readyState < 2;
++          if (stalled && sawReady && video.readyState < 1) {
++            const aimed = apiSeek ? apiSeek.t + (now - apiSeek.at) / 1000 * (sync.rate || 1) : null;
++            if (!apiSeek || now - apiSeek.at > 2500 || Math.abs(exp - aimed) >= 1.0) {
++              const tr = traceStart(exp);
++              tr.stalledSeek = "api";
++              window.parent.postMessage({ ytvjDom: 1, type: "apiSeek", t: exp }, "*");
++              apiSeek = { t: exp, at: now };
++              lastSeekAt = now;
++              lastSeekTarget = exp;
++              traceSet(tr);
++              report();
++            }
++          } else if (!sameTarget && now - lastSeekAt > 300 && (!stalled || sawReady)) {
+             let target = exp, lead = 0;
+             if (fetchEwma != null && bufferedAt(exp) < 0) {
+               lead = Math.min(LEAD_MAX_MS, fetchEwma * LEAD_SHARE) / 1000 * (sync.rate || 1);
+@@ -258,6 +284,7 @@
+             }
+             const tr = traceStart(target);
+             tr.lead = lead;
++            if (stalled) tr.stalledSeek = "dom";
+             sendSnap(); // hold the press-moment frame over the seek
+             const seq = seekVideo(target, exp);
+             leadSeq = lead > 0 ? seq : 0;
+diff -ru ../yt-vj-extension/extension/shared.js ext-5c/shared.js
+--- ../yt-vj-extension/extension/shared.js	2026-12-11 23:02:12.499503587 +0900
++++ ext-5c/shared.js	2026-12-11 23:02:51.416075076 +0900
+@@ -115,6 +115,7 @@
+       if (data.type === "hello") p.dom = true;
+       if (data.type === "snap") { const snap = data.bitmap || data.data; p.snapData = snap; if (p.onSnap) p.onSnap(snap, data.at); return; }
+       if (data.type === "trace") { if (p.onTrace) p.onTrace(data.trace); return; }
++      if (data.type === "apiSeek") { if (typeof data.t === "number") cmd("seekTo", [data.t, true]); return; }
+       if (data.type === "state") {
+         p.dom = true;
+         p.domState = data;
+@@ -145,8 +146,8 @@
+     set onSnap(fn) { p.onSnap = fn; },
+     set onTrace(fn) { p.onTrace = fn; },
+     set onDomState(fn) { p.onDomState = fn; },
+-    sendSync(sd) {
+-      domPost({ ytvjDom: 1, cmd: "sync", sync: { id: sd.id, currentTime: sd.currentTime, baseTime: sd.baseTime, rate: sd.rate, paused: sd.paused, duration: sd.duration, loopStart: sd.loopStart || 0, loopEnd: sd.loopEnd || 0 } });
++    sendSync(sd, ready) {
++      domPost({ ytvjDom: 1, cmd: "sync", sync: { ready: !!ready, id: sd.id, currentTime: sd.currentTime, baseTime: sd.baseTime, rate: sd.rate, paused: sd.paused, duration: sd.duration, loopStart: sd.loopStart || 0, loopEnd: sd.loopEnd || 0 } });
+     },
+     getCurrentTime() {
+       if (!p.ctWall) return p.ct;
+@@ -233,7 +234,7 @@
+   player.onDomState = ds => { if (seekPending) syncNow(); if (opts.onDomState) opts.onDomState(ds); };
+   const pauseDelayMs = opts.pauseDelayMs || 0;
+   let endedLatch = false;
+-  let coverSeq = null, landVia = null;
++  let coverSeq = null, landVia = null, readyId = null;
+   let seekPending = false, lastSentSyncKey = null, lastSentSyncAt = 0, prevExp = null, lowReadySince = 0, lastAudioHealAt = 0, seekStartAt = 0, lastAudioForceAt = 0;
+   let modAcc = 0, modCur = null, modLast = 0;
+   let freezePos = null, transitioning = false, stuckSince = 0, retries = 0, loadAt = 0;
+@@ -270,9 +271,10 @@
+       const key = [sd.id, sd.currentTime, sd.baseTime, sd.rate, sd.paused, sd.loopStart, sd.loopEnd].join("|");
+       if (key !== lastSentSyncKey || now - lastSentSyncAt > 1000) {
+         lastSentSyncKey = key; lastSentSyncAt = now;
+-        player.sendSync(sd);
++        player.sendSync(sd, readyId === sd.id);
+       }
+       const ds = player.domState;
++      if (ds && ds.readyState >= 2 && readyId !== sd.id) { readyId = sd.id; lastSentSyncKey = null; }
+       // End of video: notify once per ending (console restarts the
+       // shared clock at 0; the latch clears when position leaves the
+       // end zone).

@@ -1,0 +1,39 @@
+--- ../yt-vj-extension/extension/dom-bridge.js	2026-12-11 23:02:12.508503952 +0900
++++ ext-5b/dom-bridge.js	2026-12-11 22:55:02.385626990 +0900
+@@ -53,6 +53,7 @@
+   // epoch ms (timeOrigin + now) so the parent can line them up with
+   // its own press/landing/cover events across documents.
+   const T = () => performance.timeOrigin + performance.now();
++  let retargetAt = 0; // PROTOTYPE 5b
+   let syncRecvAt = 0, syncRecvState = null, trace = null, lastSnapCost = null;
+   function bufferedAt(t) {
+     const b = video.buffered;
+@@ -183,6 +184,11 @@
+       // Player state when a changed sync (e.g. a skip) arrived, not on
+       // the periodic resends (trace: why a seek waited).
+       if (video && (!sync || d.sync.baseTime !== sync.baseTime || d.sync.currentTime !== sync.currentTime)) syncRecvState = { rs: video.readyState, seeking: !!video.seeking };
++      if (sync && sync.id === d.sync.id && !d.sync.paused) {
++        const now = Date.now();
++        const calc = sd => (sd.currentTime || 0) + (now - (sd.baseTime || now)) / 1000 * (sd.rate || 1);
++        if (Math.abs(calc(d.sync) - calc(sync)) >= 0.5) retargetAt = now; // PROTOTYPE 5b
++      }
+       sync = d.sync; syncRecvAt = T();
+     }
+   });
+@@ -217,6 +223,16 @@
+       // seek into an in-flight seek. Re-seeking while YouTube is still
+       // fetching segments restarts the fetch and feels like a full
+       // reload. Only a seek stuck for 2.5s with no data gets retried.
++      if (video.seeking && retargetAt && now - retargetAt < 2000 && lastSeekTarget != null && Math.abs(exp - lastSeekTarget) >= 1.0) {
++        // PROTOTYPE 5b: the user moved the target away from the
++        // in-flight seek; abandon it and seek the new target now.
++        retargetAt = 0;
++        const tr = traceStart(exp); tr.retarget = true;
++        sendSnap();
++        seekVideo(exp, exp);
++        traceSet(tr);
++        report();
++      }
+       if (video.seeking) {
+         if (!seekingSince) seekingSince = now;
+         else if (now - seekingSince > 2500 && video.readyState < 2) {

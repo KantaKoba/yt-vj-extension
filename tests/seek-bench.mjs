@@ -110,7 +110,7 @@ for (const [label, n] of plan) {
   await sleep(1500);
 }
 const rows = await page.evaluate(() => window.__ytvjSeekTraces);
-const cols = ["label", "mode", "via", "lead", "micro", "conv", "buffered", "aheadS", "dist", "cover", "recv", "decide", "snapDraw", "snapEnc", "snapKB", "set", "seekingEv", "seeked", "frame", "frameErr", "landReport", "land", "unfreeze", "snapShown", "incomplete"];
+const cols = ["label", "mode", "via", "lead", "micro", "recvRs", "recvSeeking", "conv", "buffered", "aheadS", "dist", "cover", "recv", "decide", "snapDraw", "snapEnc", "snapKB", "set", "seekingEv", "seeked", "frame", "frameErr", "landReport", "land", "unfreeze", "snapShown", "incomplete"];
 console.log(cols.join("\t"));
 for (const r of rows) console.log(cols.map(c => r[c] ?? "-").join("\t"));
 const out = path.join(process.env.OUT_DIR || here, REAL ? `bench-real-${VIDEO}.json` : `bench-LAT${LAT}-CHUNK${CHUNK || "full"}.json`);

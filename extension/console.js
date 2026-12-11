@@ -946,7 +946,7 @@ function seekTraceFinish(d, incomplete) {
     set: r(b.set), seekingEv: r(b.seekingEv), seeked: r(b.seeked), seekedRs: b.seekedRs,
     frame: r(b.frame), framePresented: r(b.framePresented), frameErr: b.frameMedia != null ? +(b.frameMedia - b.target).toFixed(3) : null,
     landReport: r(b.landReport), land: r(tr.land), unfreeze: r(tr.unfreeze), conv: r(tr.conv), mode: tr.bridge ? "seek" : "bend", via: tr.via || null,
-    lead: b.lead ? +b.lead.toFixed(3) : 0, micro: r(b.micro),
+    lead: b.lead ? +b.lead.toFixed(3) : 0, micro: r(b.micro), recvRs: b.recvState ? b.recvState.rs : null, recvSeeking: b.recvState ? b.recvState.seeking : null,
     snapRecv: r(tr.snapRecv), snapShown: r(tr.snapShown)
   };
   window.__ytvjSeekTraces.push(row);
