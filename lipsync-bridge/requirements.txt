@@ -1,0 +1,5 @@
+numpy
+sounddevice
+websockets>=13
+yt-dlp
+av
