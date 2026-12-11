@@ -112,18 +112,36 @@ function makeDeck(i) {
     // Fresh load: restart the shared clock at 0 when the monitor first
     // plays, so load latency does not eat the video's opening seconds.
     onFirstPlay: () => { if (d._freshLoad) { d._freshLoad = false; rebase(d, { currentTime: 0 }); sendState(); } },
-    onSeekStart: () => monSeekFreeze(i),
-    onSeekEnd: (sd, latencyMs) => { monSeekUnfreeze(i); if (latencyMs) d._lastSeekMs = latencyMs; },
+    // Trace: first report at the target (seek landing or bend convergence).
+    onDomState: ds => {
+      const tr = seekTraceFor(d);
+      if (tr && !tr.conv && !ds.seeking && Math.abs(ds.pos - ytvjExpected(d.sync, Date.now())) < 0.05) { tr.conv = ytvjNow(); seekTraceMaybeDone(d); }
+    },
+    onSeekStart: () => { const tr = seekTraceFor(d); if (tr && !tr.cover) tr.cover = ytvjNow(); monSeekFreeze(i); },
+    onSeekEnd: (sd, latencyMs) => {
+      const tr = d._seekTrace; if (tr && !tr.land) tr.land = ytvjNow();
+      monSeekUnfreeze(i);
+      if (tr && !tr.unfreeze) { tr.unfreeze = ytvjNow(); seekTraceMaybeDone(d); }
+      if (latencyMs) d._lastSeekMs = latencyMs;
+    },
     // Bridge frame snapshot (press-moment frame): keep the latest;
     // if a seek freeze is showing, redraw it with this exact frame.
-    onSnap: data => {
+    onSnap: (data, at) => {
+      const tr = d._seekTrace, recv = ytvjNow();
       const img = new Image();
-      img.onload = () => { d._snapImg = img; if (d._monFrozen) drawSnapToMon(d); };
+      img.onload = () => {
+        d._snapImg = img;
+        if (d._monFrozen) {
+          drawSnapToMon(d);
+          if (tr && tr.press && at >= tr.press && !tr.snapShown) { tr.snapSent = at; tr.snapRecv = recv; tr.snapShown = ytvjNow(); }
+        }
+      };
       img.src = data;
     },
     // Video ended: restart from the beginning.
     onEnded: () => { rebase(d, { currentTime: 0 }); sendState(); }
   });
+  d.player.onTrace = btr => { const tr = d._seekTrace; if (tr && !tr.bridge) { tr.bridge = btr; seekTraceMaybeDone(d); } };
   d.progEl = el.querySelector(".progress"); d.progFill = el.querySelector(".progress-fill"); d.timeEl = el.querySelector(".time");
 
   el.querySelector(".loadbtn").onclick = () => loadDeck(i, d.urlInput.value);
@@ -448,6 +466,7 @@ function playPause(i, play) {
 }
 function seekTo(i, t) {
   const d = decks[i];
+  seekTraceBegin(d);
   lsManual(i);
   rebase(d, { currentTime: Math.max(0, t) });
   sendState();
@@ -502,7 +521,7 @@ setInterval(() => {
     // skip instead of describing symptoms from memory.
     if (d.sync.id && d.player.domState) {
       const ds = d.player.domState;
-      d.statusEl.textContent = `rs${ds.readyState} ${ds.seeking ? "seek中" : ds.paused ? "停止" : "再生"} muted:${ds.muted ? "YES" : "no"} vol:${Number(ds.volume).toFixed(2)} 着地:${d._lastSeekMs || "-"}ms`;
+      d.statusEl.textContent = `rs${ds.readyState} ${ds.seeking ? "seek中" : ds.paused ? "停止" : "再生"} muted:${ds.muted ? "YES" : "no"} vol:${Number(ds.volume).toFixed(2)} 着地:${d._lastSeekMs || "-"}ms${d._seekTraceLine ? " | " + d._seekTraceLine : ""}`;
     }
   });
 }, 500);
@@ -898,3 +917,43 @@ chrome.storage.local.get(["targetBpm", "ytjHistory"], out => {
   decks.forEach((d, i) => applyDeck(i));
   openOutputTab();
 });
+
+// ---- Seek latency trace (measurement) ----
+// One record per user seek: console press/cover/landing/unfreeze plus
+// the bridge's decide/snap/set/seeked/first-frame stamps, all absolute
+// epoch ms. Kept in window.__ytvjSeekTraces and logged per seek so
+// buffered vs. unbuffered seeks can be compared on real YouTube.
+window.__ytvjSeekTraces = [];
+function seekTraceBegin(d) {
+  if (d._seekTrace && !d._seekTrace.done) seekTraceFinish(d, true);
+  const tr = d._seekTrace = { press: ytvjNow() };
+  setTimeout(() => { if (d._seekTrace === tr && !tr.done) seekTraceFinish(d, true); }, 7000);
+}
+function seekTraceFor(d) { const tr = d._seekTrace; return tr && !tr.done ? tr : null; }
+function seekTraceMaybeDone(d) {
+  const tr = d._seekTrace;
+  if (!tr || tr.done || !tr.conv) return;
+  // Seek: wait for the bridge record and cover release. Bend (no cover,
+  // no bridge seek): convergence alone ends the record.
+  if ((tr.bridge && tr.unfreeze) || (!tr.cover && !tr.bridge)) seekTraceFinish(d);
+  else if (tr.cover && tr.unfreeze && !tr.bridge) setTimeout(() => { if (!tr.done) seekTraceFinish(d); }, 300);
+}
+function seekTraceFinish(d, incomplete) {
+  const tr = d._seekTrace; tr.done = true;
+  const b = tr.bridge || {}, r = v => v ? Math.round(v - tr.press) : null;
+  const row = {
+    deck: decks.indexOf(d) + 1, incomplete: !!incomplete || !!b.timeout,
+    buffered: b.ahead == null ? null : b.ahead >= 0, aheadS: b.ahead != null && b.ahead >= 0 ? +b.ahead.toFixed(2) : null,
+    dist: b.target != null ? +(b.target - b.from).toFixed(2) : null,
+    cover: r(tr.cover), recv: r(b.recv), decide: r(b.decide),
+    snapDraw: b.snapDraw != null ? +b.snapDraw.toFixed(1) : null, snapEnc: b.snapEnc != null ? +b.snapEnc.toFixed(1) : null, snapKB: b.snapKB,
+    set: r(b.set), seekingEv: r(b.seekingEv), seeked: r(b.seeked), seekedRs: b.seekedRs,
+    frame: r(b.frame), framePresented: r(b.framePresented), frameErr: b.frameMedia != null ? +(b.frameMedia - b.target).toFixed(3) : null,
+    landReport: r(b.landReport), land: r(tr.land), unfreeze: r(tr.unfreeze), conv: r(tr.conv), mode: tr.bridge ? "seek" : "bend",
+    snapRecv: r(tr.snapRecv), snapShown: r(tr.snapShown)
+  };
+  window.__ytvjSeekTraces.push(row);
+  if (window.__ytvjSeekTraces.length > 200) window.__ytvjSeekTraces.shift();
+  d._seekTraceLine = `${row.buffered ? "内" : row.buffered === false ? "外" : "?"} 撮${Math.round((row.snapDraw || 0) + (row.snapEnc || 0))} 取${row.seeked != null && row.set != null ? row.seeked - row.set : "-"} 絵${row.frame != null ? row.frame : "-"} 解${row.unfreeze != null ? row.unfreeze : "-"}`;
+  console.log("[ytvj seek]", JSON.stringify(row));
+}

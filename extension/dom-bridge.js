@@ -14,6 +14,49 @@
   let lastSeekTarget = null;
   let lastReport = 0;
   let seekingSince = 0;
+  // Seek latency trace (measurement only). Timestamps are absolute
+  // epoch ms (timeOrigin + now) so the parent can line them up with
+  // its own press/landing/cover events across documents.
+  const T = () => performance.timeOrigin + performance.now();
+  let syncRecvAt = 0, trace = null, lastSnapCost = null;
+  function bufferedAt(t) {
+    const b = video.buffered;
+    for (let i = 0; i < b.length; i++) if (t >= b.start(i) && t <= b.end(i) - 0.1) return b.end(i) - t;
+    return -1;
+  }
+  function traceStart(target) {
+    const tr = { recv: syncRecvAt, decide: T(), target, from: video.currentTime, rs: video.readyState, ahead: bufferedAt(target) };
+    if (trace && !trace.sent) sendTrace(true);
+    trace = tr;
+    return tr;
+  }
+  function traceSet(tr) {
+    tr.set = T();
+    if (lastSnapCost && lastSnapCost.at >= tr.decide) { tr.snapDraw = lastSnapCost.draw; tr.snapEnc = lastSnapCost.enc; tr.snapKB = lastSnapCost.kb; }
+    // First presented frame after the seek (what the viewer sees).
+    // Frames still showing the old position are skipped by mediaTime.
+    if (video.requestVideoFrameCallback) {
+      const onFrame = (now, md) => {
+        if (trace !== tr || tr.frame) return;
+        if (Math.abs(md.mediaTime - tr.target) > 0.5 && T() - tr.set < 5000) { video.requestVideoFrameCallback(onFrame); return; }
+        tr.frame = performance.timeOrigin + now;
+        tr.framePresented = performance.timeOrigin + md.presentationTime;
+        tr.frameMedia = md.mediaTime;
+        traceMaybeSend(tr);
+      };
+      video.requestVideoFrameCallback(onFrame);
+    }
+    setTimeout(() => { if (trace === tr && !tr.sent) sendTrace(true); }, 6000);
+  }
+  function traceMaybeSend(tr) {
+    if (tr.seeked && (tr.frame || !video.requestVideoFrameCallback) && tr.landReport) sendTrace();
+  }
+  function sendTrace(timeout) {
+    const tr = trace;
+    if (!tr || tr.sent) return;
+    tr.sent = true; if (timeout) tr.timeout = true;
+    window.parent.postMessage({ ytvjDom: 1, type: "trace", trace: tr }, "*");
+  }
 
   function report(extra) {
     if (!video) return;
@@ -36,11 +79,16 @@
   function sendSnap() {
     if (!video || !video.videoWidth) return;
     try {
+      const t0 = T();
       const w = Math.min(1280, video.videoWidth);
       const h = Math.max(2, Math.round(w * video.videoHeight / video.videoWidth));
       snapCanvas.width = w; snapCanvas.height = h;
       snapCanvas.getContext("2d").drawImage(video, 0, 0, w, h);
-      window.parent.postMessage({ ytvjDom: 1, type: "snap", data: snapCanvas.toDataURL("image/jpeg", 0.85) }, "*");
+      const t1 = T();
+      const data = snapCanvas.toDataURL("image/jpeg", 0.85);
+      const t2 = T();
+      window.parent.postMessage({ ytvjDom: 1, type: "snap", data, at: t2 }, "*");
+      lastSnapCost = { at: t0, draw: t1 - t0, enc: t2 - t1, kb: Math.round(data.length / 1024) };
       lastSnapAt = Date.now();
     } catch (e) { if (!sendSnap._errReported) { sendSnap._errReported = true; report({ snapErr: String(e && e.message || e) }); } }
   }
@@ -52,8 +100,8 @@
     const v = document.querySelector("video");
     if (v && v !== video) {
       video = v;
-      video.addEventListener("seeking", () => report());
-      video.addEventListener("seeked", () => report());
+      video.addEventListener("seeking", () => { if (trace && !trace.seekingEv) trace.seekingEv = T(); report(); });
+      video.addEventListener("seeked", () => { if (trace && !trace.seeked) { trace.seeked = T(); trace.seekedRs = video.readyState; } report(); });
       hello();
     }
   }
@@ -64,7 +112,7 @@
     const d = e.data;
     if (!d || d.ytvjDom !== 1) return;
     if (d.cmd === "ping") hello();
-    if (d.cmd === "sync") sync = d.sync;
+    if (d.cmd === "sync") { sync = d.sync; syncRecvAt = T(); }
   });
 
   function expected(now) {
@@ -114,8 +162,10 @@
         if (Math.abs(diff) >= 1.0) {
           const sameTarget = lastSeekTarget != null && Math.abs(exp - lastSeekTarget) < 0.05 && now - lastSeekAt < 2000;
           if (!sameTarget && now - lastSeekAt > 300 && video.readyState >= 2) {
+            const tr = traceStart(exp);
             sendSnap(); // hold the press-moment frame over the seek
             video.currentTime = exp;
+            traceSet(tr);
             lastSeekAt = now;
             lastSeekTarget = exp;
             report();
@@ -134,7 +184,14 @@
     // While a seek is in flight, report every frame so the parent
     // can release the freeze cover the moment the landing frame is
     // present, instead of up to 100ms later.
-    if (video.seeking || now - lastReport > 100) { lastReport = now; report(); }
+    if (video.seeking || now - lastReport > 100) {
+      lastReport = now;
+      if (trace && !trace.landReport && trace.set && !video.seeking && video.readyState >= 2 && Math.abs(video.currentTime - expected(now)) < 0.4) {
+        trace.landReport = T(); trace.landPos = video.currentTime;
+        report({ traceLand: 1 });
+        traceMaybeSend(trace);
+      } else report();
+    }
   }
   requestAnimationFrame(loop);
 })();

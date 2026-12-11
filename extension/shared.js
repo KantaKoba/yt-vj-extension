@@ -113,7 +113,8 @@ function ytvjCreatePlayer(iframe, onStateChange) {
     let data; try { data = typeof e.data === "string" ? JSON.parse(e.data) : e.data; } catch (_) { return; }
     if (data && data.ytvjDom === 1) {
       if (data.type === "hello") p.dom = true;
-      if (data.type === "snap") { p.snapData = data.data; if (p.onSnap) p.onSnap(data.data); return; }
+      if (data.type === "snap") { p.snapData = data.data; if (p.onSnap) p.onSnap(data.data, data.at); return; }
+      if (data.type === "trace") { if (p.onTrace) p.onTrace(data.trace); return; }
       if (data.type === "state") {
         p.dom = true;
         p.domState = data;
@@ -142,6 +143,7 @@ function ytvjCreatePlayer(iframe, onStateChange) {
     get domBridge() { return p.dom; },
     get domState() { return p.domState; },
     set onSnap(fn) { p.onSnap = fn; },
+    set onTrace(fn) { p.onTrace = fn; },
     set onDomState(fn) { p.onDomState = fn; },
     sendSync(sd) {
       domPost({ ytvjDom: 1, cmd: "sync", sync: { id: sd.id, currentTime: sd.currentTime, baseTime: sd.baseTime, rate: sd.rate, paused: sd.paused, duration: sd.duration, loopStart: sd.loopStart || 0, loopEnd: sd.loopEnd || 0 } });
@@ -192,6 +194,9 @@ function ytvjCreatePlayer(iframe, onStateChange) {
 //   0.25x with a keeper, so OBS never sees YouTube's center play button;
 //   non-freeze mode (console monitor) pauses for real. Both are driven
 //   by the same paused flag, so Deck and output stop together.
+// Absolute epoch ms with sub-ms resolution, comparable across frames.
+function ytvjNow() { return performance.timeOrigin + performance.now(); }
+
 function ytvjCreateEngine(opts) {
   const player = opts.player, getSync = opts.getSync, freeze = !!opts.freeze;
   const applyAudioRaw = opts.applyAudio || (() => {});
@@ -206,7 +211,7 @@ function ytvjCreateEngine(opts) {
   // Landing fast path: bridge state reports arrive per-frame during
   // a seek; run the engine immediately so the freeze cover releases
   // on the landing frame, not on the next 150ms tick.
-  player.onDomState = () => { if (seekPending) syncNow(); };
+  player.onDomState = ds => { if (seekPending) syncNow(); if (opts.onDomState) opts.onDomState(ds); };
   const pauseDelayMs = opts.pauseDelayMs || 0;
   let endedLatch = false;
   let seekPending = false, lastSentSyncKey = null, lastSentSyncAt = 0, prevExp = null, lowReadySince = 0, lastAudioHealAt = 0, seekStartAt = 0, lastAudioForceAt = 0;
