@@ -114,6 +114,7 @@ function ytvjCreatePlayer(iframe, onStateChange) {
     if (data && data.ytvjDom === 1) {
       if (data.type === "hello") p.dom = true;
       if (data.type === "snap") { const snap = data.bitmap || data.data; p.snapData = snap; if (p.onSnap) p.onSnap(snap, data.at); return; }
+      if (data.type === "pvframe") { if (p.onPvFrame) p.onPvFrame(data.bitmap || data.data); else if (data.bitmap && data.bitmap.close) data.bitmap.close(); return; }
       if (data.type === "trace") { if (p.onTrace) p.onTrace(data.trace); return; }
       if (data.type === "state") {
         p.dom = true;
@@ -143,10 +144,11 @@ function ytvjCreatePlayer(iframe, onStateChange) {
     get domBridge() { return p.dom; },
     get domState() { return p.domState; },
     set onSnap(fn) { p.onSnap = fn; },
+    set onPvFrame(fn) { p.onPvFrame = fn; },
     set onTrace(fn) { p.onTrace = fn; },
     set onDomState(fn) { p.onDomState = fn; },
-    sendSync(sd) {
-      domPost({ ytvjDom: 1, cmd: "sync", sync: { id: sd.id, currentTime: sd.currentTime, baseTime: sd.baseTime, rate: sd.rate, paused: sd.paused, duration: sd.duration, loopStart: sd.loopStart || 0, loopEnd: sd.loopEnd || 0 } });
+    sendSync(sd, preview) {
+      domPost({ ytvjDom: 1, cmd: "sync", preview: !!preview, sync: { id: sd.id, currentTime: sd.currentTime, baseTime: sd.baseTime, rate: sd.rate, paused: sd.paused, duration: sd.duration, loopStart: sd.loopStart || 0, loopEnd: sd.loopEnd || 0 } });
     },
     getCurrentTime() {
       if (!p.ctWall) return p.ct;
@@ -228,6 +230,8 @@ function ytvjCreateEngine(opts) {
   const onSeekEnd = opts.onSeekEnd || null;
   const onEnded = opts.onEnded || null;
   if (opts.onSnap) player.onSnap = opts.onSnap;
+  if (opts.onPvFrame) player.onPvFrame = opts.onPvFrame;
+  let previewOn = false;
   // Landing fast path: bridge state reports arrive per-frame during
   // a seek; run the engine immediately so the freeze cover releases
   // on the landing frame, not on the next 150ms tick.
@@ -271,7 +275,7 @@ function ytvjCreateEngine(opts) {
       const key = [sd.id, sd.currentTime, sd.baseTime, sd.rate, sd.paused, sd.loopStart, sd.loopEnd].join("|");
       if (key !== lastSentSyncKey || now - lastSentSyncAt > 1000) {
         lastSentSyncKey = key; lastSentSyncAt = now;
-        player.sendSync(sd);
+        player.sendSync(sd, previewOn);
       }
       const ds = player.domState;
       // End of video: notify once per ending (console restarts the
@@ -486,5 +490,10 @@ function ytvjCreateEngine(opts) {
     if (!freeze || !sd || !sd.id || !sd.paused || freezePos == null) return;
     if (player.getCurrentTime() - freezePos > 0.02) player.seekTo(freezePos);
   }, 50);
-  return { syncNow, load, reload, onStateChange, applyCc: () => applyCc(getSync()) };
+  function setPreview(on) {
+    previewOn = !!on;
+    lastSentSyncKey = null; // force a resend so the bridge sees the flag now
+    syncNow();
+  }
+  return { syncNow, load, reload, onStateChange, setPreview, applyCc: () => applyCc(getSync()) };
 }

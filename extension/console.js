@@ -136,6 +136,11 @@ function makeDeck(i) {
         }
       });
     },
+    // PROGRAM preview frame from the bridge (small, ~12fps): keep the
+    // latest; the composite loop draws it with mixer state applied.
+    onPvFrame: data => {
+      ytvjSnapSource(data, img => { d._pvImg = ytvjSnapReplace(d._pvImg, img); d._pvAt = Date.now(); });
+    },
     // Video ended: restart from the beginning.
     onEnded: () => { rebase(d, { currentTime: 0 }); sendState(); }
   });
@@ -843,45 +848,86 @@ $("#fallbackBtn").onclick = () => { fallback = !fallback; $("#fallbackBtn").clas
 $("#labelBtn").onclick = () => { showLabel = !showLabel; sendStateSoon(); };
 $("#cropBtn").onclick = () => { crop = !crop; $("#cropBtn").classList.toggle("active", crop); $("#previewStage").classList.toggle("crop", crop); sendStateSoon(); };
 $("#reloadOutBtn").onclick = () => { bc.postMessage({ t: "reloadAll" }); sendState(); };
-$("#pvCaptureBtn").onclick = async () => {
-  const v = $("#pvVideo");
-  const attach = async stream => {
-    v.srcObject = stream;
-    await v.play();
-    $("#pvCaptureBtn").style.display = "none";
-    stream.getVideoTracks()[0].addEventListener("ended", () => { $("#pvCaptureBtn").style.display = ""; });
-  };
-  // First choice: tabCapture of the output tab. No picker and no floating
-  // "sharing" bar on either screen. Falls back to the picker if unavailable.
-  try {
-    const tabs = await chrome.tabs.query({ url: chrome.runtime.getURL("output.html") });
-    if (!tabs.length) throw new Error("output tab not found");
-    const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tabs[0].id });
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: false,
-      video: { mandatory: { chromeMediaSource: "tab", chromeMediaSourceId: streamId, maxWidth: 1920, maxHeight: 1080, maxFrameRate: 60 } }
-    });
-    await attach(stream);
-    return;
-  } catch (e) { /* fall through to the picker */ }
-  try {
-    const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
-    await attach(stream);
-  } catch (e) { /* user cancelled the picker */ }
-};
+// PROGRAM preview: the DOM bridges stream small frames and the console
+// composites them with the mixer state (opacity, blend, chroma, FX).
+// No tab/screen capture is involved, so no picker and no "sharing"
+// bar can appear on the output window. (tabCapture cannot target the
+// output tab: getMediaStreamId only accepts tabs granted activeTab,
+// and the output tab is opened by the extension itself, so the old
+// capture path silently fell back to the getDisplayMedia picker.)
+const PV_BLEND = { normal: "source-over", screen: "screen", multiply: "multiply", difference: "difference", overlay: "overlay", lighten: "lighten", darken: "darken" };
+function pvDrawDeck(ctx, d, i, W, H) {
+  const eff = ytvjEffOpacity(mix, i);
+  if (eff < 0.01 || !d.sync.id) return false;
+  const src = d._monFrozen ? (d._snapImg || d.monLast) : (d._pvImg || d._snapImg || d.monLast);
+  if (!src) return false;
+  const sw = src.naturalWidth || src.width, sh = src.naturalHeight || src.height;
+  if (!sw || !sh) return false;
+  const fx = d.fx;
+  const key = JSON.stringify(fx);
+  if (key !== d._pvFxKey) { d._pvFxKey = key; ytvjUpdateChromaFilter(fx, i); }
+  ctx.save();
+  ctx.globalAlpha = eff;
+  ctx.globalCompositeOperation = PV_BLEND[fx.blend] || "source-over";
+  try { ctx.filter = ytvjFxFilterFull(fx, i); } catch (e) { ctx.filter = "none"; }
+  // Cover-fit, then zoom/mirror/crop around the center (the output
+  // stage crops by oversizing the frame; 1.12 approximates it here).
+  const scale = Math.max(W / sw, H / sh) * (fx.zoom || 1) * (crop ? 1.12 : 1);
+  ctx.translate(W / 2, H / 2);
+  ctx.scale(scale * (fx.mirror ? -1 : 1), scale);
+  ctx.drawImage(src, -sw / 2, -sh / 2);
+  ctx.restore();
+  return true;
+}
+function drawProgramPreview() {
+  if (!previewOn) return;
+  const cv = $("#pvCanvas");
+  if (!cv) return;
+  const ctx = cv.getContext("2d");
+  const W = cv.width, H = cv.height;
+  ctx.save();
+  ctx.globalCompositeOperation = "source-over";
+  ctx.globalAlpha = 1;
+  ctx.filter = "none";
+  ctx.fillStyle = "#000";
+  ctx.fillRect(0, 0, W, H);
+  ctx.restore();
+  let drew = false;
+  decks.forEach((d, i) => { if (pvDrawDeck(ctx, d, i, W, H)) drew = true; });
+  if (fallback) {
+    ctx.fillStyle = "rgba(0,0,0,0.85)";
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = "#9f9";
+    ctx.font = "800 20px monospace";
+    ctx.textAlign = "center";
+    ctx.fillText("STANDBY", W / 2, H / 2);
+  }
+  if (blackout) { ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H); }
+  if (showLabel) {
+    const visible = decks.map((d, i) => ytvjEffOpacity(mix, i) > 0.02 && d.sync.id ? "D" + (i + 1) : null).filter(Boolean);
+    ctx.fillStyle = "rgba(0,0,0,0.55)";
+    ctx.fillRect(6, 6, 92, 18);
+    ctx.fillStyle = "#cfc";
+    ctx.font = "700 11px monospace";
+    ctx.textAlign = "left";
+    ctx.fillText("[ " + (visible.join("+") || "—") + " ]", 10, 19);
+  }
+  const wait = $("#pvWait");
+  if (wait) wait.style.display = drew ? "none" : "";
+}
+setInterval(drawProgramPreview, 100);
+function applyPreviewState() {
+  decks.forEach(d => { if (d.engine && d.engine.setPreview) d.engine.setPreview(previewOn); });
+  if (!previewOn) decks.forEach(d => { d._pvImg = ytvjSnapReplace(d._pvImg, null); });
+}
 $("#previewBtn").onclick = () => {
   previewOn = !previewOn;
   $("#previewBtn").textContent = previewOn ? "プレビュー ON" : "プレビュー OFF";
   $("#previewBtn").classList.toggle("active", previewOn);
   $("#previewBox").style.display = previewOn ? "" : "none";
-  // Hidden preview: stop capturing the output tab (it would keep
-  // grabbing frames at up to 60fps for nothing); ON offers the capture
-  // button again.
-  if (!previewOn) {
-    const v = $("#pvVideo");
-    if (v.srcObject) { v.srcObject.getTracks().forEach(t => t.stop()); v.srcObject = null; }
-    $("#pvCaptureBtn").style.display = "";
-  }
+  // OFF stops the bridge frame stream; ON resumes it automatically
+  // (no capture step, nothing to re-approve).
+  applyPreviewState();
 };
 $("#historyBtn").onclick = () => $("#historyDrawer").classList.toggle("open");
 $("#histClose").onclick = () => $("#historyDrawer").classList.remove("open");
@@ -937,6 +983,7 @@ chrome.storage.local.get(["targetBpm", "ytjHistory"], out => {
   buildMixer();
   $("#previewStage").classList.toggle("crop", crop);
   refreshMix();
+  applyPreviewState();
   renderHistory();
   decks.forEach((d, i) => applyDeck(i));
   openOutputTab();
