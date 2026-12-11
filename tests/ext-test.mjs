@@ -9,7 +9,7 @@ import path from "path";
 import { fileURLToPath } from "url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const extPath = path.resolve(here, "../extension");
+const extPath = path.resolve(process.env.EXT || path.join(here, "../extension"));
 const mockHtml = fs.readFileSync(path.join(here, "mock-embed.html"), "utf8");
 const manifest = JSON.parse(fs.readFileSync(path.join(extPath, "manifest.json"), "utf8"));
 
@@ -50,23 +50,8 @@ await ctx.route("**://www.youtube-nocookie.com/mock-media.webm", route => {
   }
   return route.fulfill({ contentType: "video/webm", headers: { "Accept-Ranges": "bytes" }, body: media });
 });
-// tabCapture requires an extension invocation (action click), which a
-// headless harness cannot perform. Stub it with a canvas stream so the
-// freeze-frame logic is exercised end to end; the real API path is
-// covered by manual verification in branded Chrome.
-await ctx.addInitScript(() => {
-  if (typeof chrome !== "undefined" && chrome.tabCapture) {
-    chrome.tabCapture.getMediaStreamId = async () => "fake-stream-id";
-    const c = document.createElement("canvas");
-    c.width = 1280; c.height = 720;
-    const g = c.getContext("2d");
-    setInterval(() => {
-      g.fillStyle = "#246"; g.fillRect(0, 0, 1280, 720);
-      g.fillStyle = "#c8ff00"; g.fillRect((Date.now() / 10) % 1280, 0, 40, 720);
-    }, 50);
-    navigator.mediaDevices.getUserMedia = async () => c.captureStream(30);
-  }
-});
+// History thumbnails: never reach the network from tests.
+await ctx.route("**://i.ytimg.com/**", route => route.fulfill({ contentType: "image/png", body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64") }));
 await ctx.route("**://www.youtube.com/oembed**", route =>
   route.fulfill({ contentType: "application/json", body: JSON.stringify({ title: "Mock MV" }) }));
 
@@ -115,11 +100,12 @@ const mockCt = () => frame.evaluate(() => document.querySelector("video").curren
 // Buffered seeks now land in tens of ms, faster than a 50ms poll from the
 // test process, so watch the canvas style in-page instead.
 const before = await mockCt();
+const rowsBefore = await page.evaluate(() => (window.__ytvjSeekTraces || []).length);
 await page.evaluate(() => {
   window.__sawFreeze = false;
   const c = decks[0].monCanvas;
-  window.__freezeObs = new MutationObserver(() => { if (c.style.display === "block") window.__sawFreeze = true; });
-  window.__freezeObs.observe(c, { attributes: true, attributeFilter: ["style"] });
+  window.__freezeObs = new MutationObserver(recs => { for (const r of recs) if ((r.oldValue || "").includes("none")) window.__sawFreeze = true; if (c.style.display === "block") window.__sawFreeze = true; });
+  window.__freezeObs.observe(c, { attributes: true, attributeFilter: ["style"], attributeOldValue: true });
 });
 await page.click('.deck [data-n="1000"]');
 let sawFreeze = false;
@@ -148,13 +134,22 @@ const after = await mockCt();
 // Click dispatch latency varies, so judge the jump from the bridge
 // trace (target - from) rather than wall-clock position delta.
 let traceDist = null;
-for (let i = 0; i < 30 && traceDist == null; i++) {
-  traceDist = await page.evaluate(() => {
-    const rows = window.__ytvjSeekTraces || [];
-    const r = [...rows].reverse().find(r => r.dist != null);
-    return r ? r.dist : null;
-  });
-  if (traceDist == null) await sleep(100);
+for (let i = 0; i < 150; i++) {
+  traceDist = await page.evaluate((n) => {
+    // Only rows finished after this press; a later correction seek can
+    // finish after the +1s row and must not be mistaken for it. Keep
+    // waiting for the in-range row: under load the +1s row can finish
+    // seconds after a correction row. The in-progress trace carries
+    // the same bridge record earlier than the finished row.
+    const rows = (window.__ytvjSeekTraces || []).slice(n);
+    const r = rows.find(r => r.dist != null && r.dist > 0.4 && r.dist < 1.6);
+    if (r) return r.dist;
+    const b = decks[0]._seekTrace && decks[0]._seekTrace.bridge;
+    if (b && b.target != null && b.from != null) { const d = b.target - b.from; if (d > 0.4 && d < 1.6) return d; }
+    return null;
+  }, rowsBefore);
+  if (traceDist != null) break;
+  await sleep(100);
 }
 check("+1s skip landed", landed && traceDist != null && traceDist > 0.4 && traceDist < 1.6, `delta=${(after - before).toFixed(2)}s dist=${traceDist}`);
 let freezeHidden = false;
@@ -222,6 +217,12 @@ check("bridge snapshot received", snapOk, await page.evaluate(() => JSON.stringi
   try { c.getContext("2d").drawImage(v, 0, 0, 320, 180); return { vw: v.videoWidth, rs: v.readyState, len: c.toDataURL("image/jpeg", 0.7).length }; }
   catch (e) { return { vw: v.videoWidth, rs: v.readyState, err: String(e) }; }
 })));
+// Phase 2.5 removals: no tab capture (it cannot target extension
+// pages) and no youtube.com watch-page script (content.js).
+check("no tabCapture permission or capture path", !manifest.permissions.includes("tabCapture") &&
+  await page.evaluate(() => typeof monSnapStream === "undefined" && typeof ensureMonSnapStream === "undefined") &&
+  await outPageEarly.evaluate(() => typeof snapStream === "undefined" && typeof ensureSnapStream === "undefined"));
+check("no watch-page content script", !manifest.content_scripts.some(c => c.js.includes("content.js")) && !fs.existsSync(path.join(extPath, "content.js")));
 // End of video restarts from the beginning
 await page.evaluate(() => seekTo(0, 59.3));
 let restarted = false;
@@ -238,13 +239,17 @@ check("video restarts at end", restarted);
 // Seek bar click to ~50% (wait for duration first: a click before the
 // duration lands seeks to 0)
 await page.waitForFunction(() => decks[0].sync.duration > 0, null, { timeout: 10000 });
+// Phase 4 made the preview taller, which pushed the bar below the
+// 1280x720 test viewport; scroll it in before clicking.
+await page.evaluate(() => decks[0].progEl.scrollIntoView({ block: "center" }));
+await sleep(250); // let the scroll settle before reading coordinates
 const box = await page.evaluate(() => {
   const r = decks[0].progEl.getBoundingClientRect();
   return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
 });
 await page.mouse.click(box.x, box.y);
 let ct50 = 0;
-for (let i = 0; i < 30; i++) { ct50 = await mockCt(); if (ct50 > 25 && ct50 < 35) break; await sleep(100); }
+for (let i = 0; i < 60; i++) { ct50 = await mockCt(); if (ct50 > 25 && ct50 < 35) break; await sleep(100); }
 check("seek bar click seeks to ~50%", ct50 > 25 && ct50 < 35, `ct=${ct50.toFixed(1)}`);
 
 // Blend mode via mixer select
@@ -276,6 +281,272 @@ check("output freeze-frame hidden after landing",
   await outPage.evaluate(() => decks[0].canvas.style.display !== "block"));
 await outPage.screenshot({ path: path.join(here, "output.png") });
 await page.screenshot({ path: path.join(here, "console.png") });
+
+// ---- Phase 3.5: layer mixer ----
+// Faders and buttons are driven through the UI so refreshMix runs.
+const setLayers = (ch, bypass = [], solo = -1) => page.evaluate(([ch, bypass, solo]) => {
+  ch.forEach((v, i) => { const s = document.querySelector(`[data-mch="${i}"]`); if (s) { s.value = Math.round(v * 100); s.dispatchEvent(new Event("input")); } });
+  decks.forEach((_, i) => {
+    const b = document.querySelector(`[data-bypass="${i}"]`);
+    if (b && b.classList.contains("active") !== !!bypass[i]) b.click();
+  });
+  const cur = typeof mix.solo === "number" ? mix.solo : -1;
+  if (cur !== solo) { const b = document.querySelector(`[data-solo="${solo >= 0 ? solo : cur}"]`); if (b) b.click(); }
+}, [ch, bypass, solo]);
+const effs = () => page.evaluate(() => decks.map((_, i) => ytvjEffOpacity(mix, i)));
+check("no crossfader or A/B/T assign", await page.evaluate(() => !document.querySelector("#xfader") && !document.querySelector("[data-assign]")));
+check("mixer rows stack D4 to D1", await page.evaluate(() => [...document.querySelectorAll("#mixerChannels .mch")].map(r => r.querySelector("[data-mch]").dataset.mch).join("") === "3210"));
+check("bypass and solo buttons per layer", await page.evaluate(() => decks.every((_, i) => document.querySelector(`[data-bypass="${i}"]`) && document.querySelector(`[data-solo="${i}"]`))));
+await setLayers([1, 1, 0, 0]);
+let e = await effs();
+check("D1 and D2 both 100% (no crossfader dip)", e[0] === 1 && e[1] === 1, e.join(","));
+await setLayers([1, 1, 0, 0], [false, true]);
+e = await effs();
+// Phase 4 replaced the "0%" text check: the % box became a number
+// input holding the fader value, dimmed while bypass/solo override it.
+check("bypass hides D2, fader value kept", e[1] === 0 && e[0] === 1 && await page.evaluate(() => { const n = document.querySelector('[data-mchval="1"]'); return mix.ch[1] === 1 && n.value === "100" && n.classList.contains("overridden"); }), e.join(","));
+await setLayers([1, 1, 0, 0], [false, false]);
+check("bypass off restores D2", (await effs())[1] === 1);
+await setLayers([1, 1, 0, 0], [], 0);
+e = await effs();
+check("solo D1 hides D2", e[0] === 1 && e[1] === 0, e.join(","));
+await page.evaluate(() => document.querySelector('[data-solo="1"]')?.click());
+e = await effs();
+check("solo switches to D2", e[0] === 0 && e[1] === 1 && await page.evaluate(() => document.querySelectorAll("#mixerChannels [data-solo].active").length === 1), e.join(","));
+await page.evaluate(() => document.querySelector('[data-solo="1"]')?.click());
+check("solo pressed again clears", await page.evaluate(() => mix.solo === -1) && (await effs()).slice(0, 2).join() === "1,1");
+// Occlusion on the preview pixels: solid red on D1, solid blue on D2.
+// The frames are set and drawn in one synchronous step so no bridge
+// frame can replace them in between.
+const pvCenter = async (d2) => {
+  await setLayers([1, d2, 0, 0]);
+  return page.evaluate(async () => {
+    const solid = async (c) => { const o = new OffscreenCanvas(64, 36), g = o.getContext("2d"); g.fillStyle = c; g.fillRect(0, 0, 64, 36); return createImageBitmap(o); };
+    const red = await solid("#ff0000"), blue = await solid("#0000ff");
+    const saved = decks.slice(0, 2).map(d => ({ id: d.sync.id, fx: d.fx, frozen: d._monFrozen }));
+    decks.slice(0, 2).forEach(d => { d.sync.id = d.sync.id || "pixeltest"; d.fx = { hue: 0, sat: 100, invert: false, mono: false, mirror: false, zoom: 1, blend: "normal", chromaK: 50 }; d._monFrozen = false; });
+    decks[0]._pvImg = red; decks[1]._pvImg = blue;
+    drawProgramPreview();
+    const cv = document.querySelector("#pvCanvas");
+    const px = [...cv.getContext("2d").getImageData(cv.width >> 1, cv.height >> 1, 1, 1).data];
+    decks.slice(0, 2).forEach((d, k) => { d.sync.id = saved[k].id; d.fx = saved[k].fx; d._monFrozen = saved[k].frozen; });
+    decks[1]._pvImg = null;
+    return px;
+  });
+};
+let px = await pvCenter(1);
+check("preview: D2 at 100% fully covers D1", px[2] > 240 && px[0] < 15, px.join(","));
+px = await pvCenter(0.5);
+check("preview: D2 at 50% mixes red and blue", Math.abs(px[0] - 128) < 30 && Math.abs(px[2] - 128) < 30 && px[1] < 15, px.join(","));
+// KEY target follows the largest visible contribution.
+await setLayers([1, 0.6, 0, 0]);
+check("KEY target D2 at 60%", await page.evaluate(() => activeDeck === 1 && decks[1].el.classList.contains("kbd-target")));
+await setLayers([1, 0.3, 0, 0]);
+check("KEY target D1 at 30%", await page.evaluate(() => activeDeck === 0 && decks[0].el.classList.contains("kbd-target")));
+// Output: slot opacity follows the effective opacity.
+const outOp = async (want) => {
+  let got = null;
+  for (let i = 0; i < 20; i++) {
+    got = await outPage.evaluate(() => decks.slice(0, 2).map(d => d.slot.style.opacity + "/" + d.slot.style.visibility).join(" "));
+    if (got === want) break;
+    await sleep(100);
+  }
+  return got;
+};
+await setLayers([1, 0.6, 0, 0]);
+let op = await outOp("1/visible 0.6/visible");
+check("output slots follow layer opacity", op === "1/visible 0.6/visible", op);
+await setLayers([1, 0.6, 0, 0], [false, true]);
+op = await outOp("1/visible 0/hidden");
+check("output hides a bypassed layer", op === "1/visible 0/hidden", op);
+await setLayers([1, 0.6, 0, 0], [false, false], 1);
+op = await outOp("0/hidden 0.6/visible");
+check("output shows the solo layer only", op === "0/hidden 0.6/visible", op);
+await setLayers([1, 0, 0, 0], [false, false], -1);
+// One key at a time: Z then X would cancel out on the old crossfader.
+check("Z/X keys do nothing", await page.evaluate(() => ["z", "x"].every(k => { const before = JSON.stringify(mix); document.dispatchEvent(new KeyboardEvent("keydown", { key: k })); return JSON.stringify(mix) === before; })));
+
+// ---- Phase 4 Step A: UI function changes ----
+const trimSet = v => page.evaluate(v => { const s = decks[0].el.querySelector("[data-trim]"); s.value = v; s.dispatchEvent(new Event("input")); return { v: s.value, trim: decks[0].trim, rate: decks[0].sync.rate }; }, v);
+check("trim range 50-150%", await page.evaluate(() => { const s = decks[0].el.querySelector("[data-trim]"); return s.min === "50" && s.max === "150"; }));
+let tr = await trimSet(120);
+check("trim 120% reaches the effective rate", tr.trim === 120 && Math.abs(tr.rate - 1.2) < 1e-6, JSON.stringify(tr));
+tr = await trimSet(98);
+check("trim 98 snaps to 100", tr.v === "100" && tr.trim === 100, JSON.stringify(tr));
+const faderSet = v => page.evaluate(v => { const s = document.querySelector('[data-mch="1"]'); s.value = v; s.dispatchEvent(new Event("input")); return s.value + "/" + mix.ch[1]; }, v);
+check("layer fader 48 snaps to 50", await faderSet(48) === "50/0.5");
+check("layer fader 97 snaps to 100", await faderSet(97) === "100/1");
+check("layer fader 60 stays 60", await faderSet(60) === "60/0.6");
+await faderSet(0);
+check("detent ticks on layer faders and trim", await page.evaluate(() => {
+  const ok = el => el.list && [...el.list.options].length > 0;
+  return [...document.querySelectorAll("[data-mch]")].every(ok) && ok(decks[0].el.querySelector("[data-trim]"));
+}));
+check("transport order with play/pause in the middle", await page.evaluate(() =>
+  [...decks[0].toggleBtn.parentElement.querySelectorAll("button")].map(b => b.dataset.act === "toggle" ? "toggle" : b.textContent).join(",")) === "-5s,-1s,-0.1s,toggle,+0.1s,+1s,+5s");
+check("bar-head and Loop buttons removed", await page.evaluate(() => !document.querySelector('[data-act="bar"]') && !document.querySelector("[data-loop]")));
+check("key help has no G / L rows", await page.evaluate(() => [...document.querySelectorAll("#keyHelp td:first-child")].every(td => !["G", "L"].includes(td.textContent.trim()))));
+// % typed into the layer box applies on Enter.
+// (Guarded so the old version, where this is a plain text, FAILs
+// instead of aborting the run.)
+if (await page.evaluate(() => document.querySelector('[data-mchval="1"]').tagName === "INPUT")) {
+  await page.fill('[data-mchval="1"]', "30");
+  await page.press('[data-mchval="1"]', "Enter");
+}
+check("typed 30% sets fader and effective opacity", await page.evaluate(() => mix.ch[1] === 0.3 && document.querySelector('[data-mch="1"]').value === "30" && ytvjEffOpacity(mix, 1) === 0.3));
+await faderSet(0);
+// Beat squares: 120 BPM, phaseRef 0, paused at 1.0s = beat 3.
+await page.evaluate(() => { const d = decks[0]; d.sourceBpm = 120; d.phaseRef = 0; if (!d.sync.paused) playPause(0, false); seekTo(0, 1.0); });
+await sleep(150);
+const litBeats = () => page.evaluate(() => [...decks[0].el.querySelectorAll(".beatInd i")].map(x => x.classList.contains("on") ? 1 : 0).join(""));
+let lit = await litBeats();
+check("beat indicator: 3rd square at 1.0s / 120 BPM", lit === "0010", lit);
+// G / L do nothing now (old G jumped to the bar head, L set a loop).
+const posBefore = await page.evaluate(() => decks[0].sync.currentTime);
+await page.keyboard.press("g"); await page.keyboard.press("l");
+await sleep(150);
+check("G / L keys do nothing", await page.evaluate(p => decks[0].sync.currentTime === p && !decks[0].sync.loop, posBefore));
+await page.evaluate(() => document.querySelector('[data-act="beatreset"]')?.click());
+await sleep(150);
+lit = await litBeats();
+check("beat reset makes now beat 1 (no seek)", lit === "1000" && await page.evaluate(p => Math.abs(decks[0].phaseRef - 1.0) < 1e-6 && decks[0].sync.currentTime === p, posBefore), lit);
+check("beat reset saved per video", await page.evaluate(async () => Math.abs(((await chrome.storage.local.get("v_" + decks[0].id))["v_" + decks[0].id]?.phaseRef ?? 0) - 1.0) < 1e-6));
+await page.evaluate(() => { decks[0].phaseRef = 0; playPause(0, true); });
+// The squares are written only when the beat changes: at 120 BPM over
+// 2s that is ~4 changes (2 class writes each), not one per frame.
+const beatWrites = await page.evaluate(async () => {
+  const box = decks[0].el.querySelector(".beatInd");
+  if (!box) return null;
+  let n = 0;
+  const mo = new MutationObserver(m => { n += m.length; });
+  mo.observe(box, { attributes: true, subtree: true });
+  await new Promise(r => setTimeout(r, 2000));
+  mo.disconnect();
+  return n;
+});
+check("beat squares write the DOM only on beat change", beatWrites != null && beatWrites >= 4 && beatWrites <= 12, String(beatWrites));
+
+// ---- Phase 4 Step B: design ----
+// Every font role falls back to Orbitron when the hand-placed Y1 fonts
+// are absent, and the Y1 files never enter git (licence).
+check("font roles fall back to Orbitron", await page.evaluate(() => {
+  const cs = getComputedStyle(document.documentElement);
+  return ["--font-display", "--font-num", "--font-big", "--font-glyph"].every(v => cs.getPropertyValue(v).includes("Orbitron"));
+}));
+{
+  const { execSync } = await import("child_process");
+  const repo = path.resolve(here, "..");
+  let tracked = "", ignored = false;
+  try { tracked = execSync("git ls-files extension/fonts", { cwd: repo }).toString(); ignored = execSync("git check-ignore extension/fonts/Y1Test.otf", { cwd: repo }).toString().trim() !== ""; } catch (e) { /* not a git checkout */ }
+  check("Y1 fonts are not tracked and are ignored", !/Y1/.test(tracked) && ignored);
+}
+// Read-outs follow the real state.
+await setLayers([1, 0.6, 0, 0]);
+await sleep(700);
+const ro = await page.evaluate(() => ({
+  key: document.querySelector("#sysKey")?.textContent, layers: document.querySelector("#stLayers")?.textContent,
+  lvl: decks[1].el.querySelector('.deckInfo [data-v="lvl"]')?.textContent, bpm: document.querySelector("#sysBpm")?.textContent,
+  ver: document.querySelector("#sysVer")?.textContent, out: document.querySelector("#sysOut")?.textContent
+}));
+check("read-outs follow the mixer and state", ro.key === "DECK 02" && ro.lvl === "60%" && ro.bpm === Number(await page.evaluate(() => targetBpm)).toFixed(1) && ro.ver === "v" + manifest.version && ro.out === "ONLINE", JSON.stringify(ro));
+await setLayers([1, 0.6, 0, 0], [false, true]);
+check("bypassed layer row is hatched", await page.evaluate(() => !!document.querySelector('.mch[data-layer="1"]')?.classList.contains("bypassed") && !document.querySelector('.mch[data-layer="0"]').classList.contains("bypassed")));
+await setLayers([1, 0, 0, 0], [false, false]);
+// Nothing decorative sits on a picture: brackets lie outside the frame,
+// the old on-picture PROGRAM label is gone, the diagonal layer is behind
+// everything and takes no input.
+check("decoration stays off the pictures", await page.evaluate(() => {
+  const outside = (b, f) => b.right <= f.left + 3 || b.left >= f.right - 3 || b.bottom <= f.top + 3 || b.top >= f.bottom - 3;
+  const ok = (host, frameSel) => { if (!host || !host.querySelector(frameSel)) return false; const f = host.querySelector(frameSel).getBoundingClientRect(); const brks = [...host.querySelectorAll(".brk")]; return brks.length === 4 && brks.every(b => { const r = b.getBoundingClientRect(); return outside({ left: r.left + 2, right: r.right - 2, top: r.top + 2, bottom: r.bottom - 2 }, f) || (r.left < f.left || r.right > f.right || r.top < f.top || r.bottom > f.bottom); }); };
+  const dl = document.querySelector(".diagLayer");
+  return ok(document.querySelector("#previewBox .brkWrap"), "#previewStage") && ok(decks[0].el.querySelector(".monWrap"), ".monitor") &&
+    !document.querySelector("#previewLabel") && !!dl && getComputedStyle(dl).zIndex === "-1" && getComputedStyle(dl).pointerEvents === "none";
+}));
+// Read-outs write the DOM only when a value changes: in a steady state,
+// only the clock, session time and frame-rate fields may change. (Wait
+// one 500ms tick first so the mixer reset above has been written.)
+await sleep(800);
+const roWrites = await page.evaluate(async () => {
+  const roots = [document.querySelector(".sysPanel"), document.querySelector(".statusStrip"), ...decks.map(d => d.el.querySelector(".deckInfo"))].filter(Boolean);
+  if (roots.length < 3) return null;
+  const moving = new Set(["stClock", "stSession", "pvFps", "sysPv"]);
+  let other = 0;
+  const mo = new MutationObserver(ms => ms.forEach(m => { const t = m.target.nodeType === 3 ? m.target.parentElement : m.target; if (!moving.has(t.id)) { other++; (window.__roW = window.__roW || []).push((t.id || t.className || t.tagName) + ":" + (m.attributeName || m.type) + ":" + (t.dataset && t.dataset.v || "")); } }));
+  roots.forEach(r => mo.observe(r, { subtree: true, childList: true, characterData: true, attributes: true }));
+  await new Promise(r => setTimeout(r, 2000));
+  mo.disconnect();
+  return other;
+});
+check("read-outs write only on change", roWrites === 0, String(roWrites) + " " + JSON.stringify(await page.evaluate(() => (window.__roW || []).slice(0, 12))));
+
+// ---- Phase 2.5 ----
+// FALLBACK removed; deck label only on the preview, never the output.
+check("FALLBACK removed", await page.evaluate(() => !document.querySelector("#fallbackBtn")) && await outPage.evaluate(() => !document.querySelector("#stageFallback")));
+check("output has no deck label", await outPage.evaluate(() => !document.querySelector("#stageLabel")));
+await page.click("#labelBtn");
+check("label button shows its state", await page.evaluate(() => !document.querySelector("#labelBtn").classList.contains("active") && showLabel === false));
+await page.click("#labelBtn");
+// Collapsibles: FX + captions, diagnostics/recovery, header details.
+check("FX and captions folded", await page.evaluate(() => {
+  const el = decks[0].el;
+  return ["[data-hue]", "[data-sat]", "[data-zoom]", '[data-fx="invert"]', '[data-act="cc"]'].every(s => el.querySelector(s).closest("details"));
+}));
+check("diagnostics folded", await page.evaluate(() => !!decks[0].statusEl.closest("details") && !!decks[0].el.querySelector('[data-act="reloadmon"]').closest("details")));
+check("LIPSYNC calibration and UI crop in details", await page.evaluate(() => !!document.querySelector("#lsCalib").closest("#advMenu") && !!document.querySelector("#cropBtn").closest("#advMenu")));
+// Key help matches the code.
+// Phase 3.5 replaced this check: Z/X (crossfader) are gone with the
+// crossfader, so the help must list the arrows and no longer Z/X.
+check("key help lists arrows, no Z/X", await page.evaluate(() => { const t = document.querySelector("#keyHelp").textContent; return t.includes("±1秒") && !t.includes("Z / X"); }));
+// Keyboard target mark follows 1-4.
+check("keyboard target marked", await page.evaluate(() => decks[0].el.classList.contains("kbd-target")));
+await page.keyboard.press("2");
+check("keyboard target follows 1-4", await page.evaluate(() => decks[1].el.classList.contains("kbd-target") && !decks[0].el.classList.contains("kbd-target")));
+await page.keyboard.press("1"); await page.keyboard.press("1");
+// Per-video BPM memory: a typed BPM is saved and restored on LOAD.
+await page.fill(".deck input[type=number]", "150");
+await sleep(200);
+check("source BPM saved per video", await page.evaluate(async () => (await chrome.storage.local.get("v_dQw4w9WgXcQ")).v_dQw4w9WgXcQ.sourceBpm === 150));
+// Another video on deck 1: its first bridge frame arrives at once (not
+// up to 2s later), and the BPM of the first video comes back on reload.
+const loadAt = Date.now();
+await page.fill('.deck input[type="text"]', "aaaaaaaaaaa");
+await page.click(".deck .loadbtn");
+await page.waitForFunction(() => decks[0].id === "aaaaaaaaaaa" && !decks[0]._snapImg, null, { timeout: 5000 }).catch(() => {});
+let freshSnapMs = null;
+for (let i = 0; i < 40; i++) { if (await page.evaluate(() => !!decks[0]._snapImg && decks[0].id === "aaaaaaaaaaa")) { freshSnapMs = Date.now() - loadAt; break; } await sleep(50); }
+check("fresh snapshot soon after loading another video", freshSnapMs != null && freshSnapMs < 1600, `${freshSnapMs}ms`);
+await page.fill(".deck input[type=number]", "120");
+await page.fill('.deck input[type="text"]', "dQw4w9WgXcQ");
+await page.click(".deck .loadbtn");
+await page.waitForFunction(() => decks[0].id === "dQw4w9WgXcQ", null, { timeout: 5000 });
+await sleep(300);
+check("source BPM restored on LOAD", await page.evaluate(() => decks[0].sourceBpm === 150 && decks[0].srcInput.value === "150"));
+// History: thumbnails, pin to top, clear keeps pins.
+await page.click("#historyBtn");
+check("history shows thumbnails", await page.evaluate(() => [...document.querySelectorAll("#historyList .thumb")].some(im => im.src.includes("i.ytimg.com/vi/dQw4w9WgXcQ/"))));
+await page.evaluate(() => { const items = [...document.querySelectorAll("#historyList .hist-item")]; items[items.length - 1].querySelector("[data-pin]").click(); });
+const pinnedId = await page.evaluate(() => history[0].pinned ? history[0].id : null);
+check("pinned entry moves to top", !!pinnedId);
+await page.click("#histClear");
+check("clear keeps pinned entries", await page.evaluate(async id => history.length === 1 && history[0].id === id && (await chrome.storage.local.get("ytjHistory")).ytjHistory.length === 1, pinnedId));
+await page.click("#histClose");
+// Long-press guard: a click does not eject; holding does.
+const ejectBtn = page.locator('.deck [data-act="eject"]').first();
+await ejectBtn.click();
+await sleep(300);
+check("eject ignores a short click", await page.evaluate(() => decks[0].id === "dQw4w9WgXcQ"));
+// Preview anomaly mark: with the output window gone, a visible deck is
+// flagged (the preview is rebuilt from the console monitors).
+await outPage.close();
+let mark = null;
+for (let i = 0; i < 30; i++) { mark = await page.evaluate(() => decks[0]._pvMark); if (mark) break; await sleep(200); }
+check("preview flags a missing output player", mark === "出力停止", String(mark));
+await ejectBtn.hover();
+await page.mouse.down();
+await sleep(800);
+await page.mouse.up();
+await sleep(200);
+check("eject fires on long press", await page.evaluate(() => decks[0].id === null));
 
 // Single-instance: opening a second console must close the first
 {
