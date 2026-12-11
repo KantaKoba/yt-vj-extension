@@ -59,22 +59,31 @@ const page = await ctx.newPage();
 await stage(page, false);
 await page.screenshot({ path: path.join(outDir, "current.png") });
 await stage(page, true);
-const setVariant = async (cls) => { await page.evaluate(c => { document.documentElement.className = c; }, cls); await sleep(350); };
-await setVariant("dc-chip grid-2 ln-cosmic tb-cosmic br-corner bt-plain");
+const setVariant = async (cls) => { await page.evaluate(c => { document.documentElement.className = c; window.scrollTo(0, 0); }, cls); await sleep(350); };
+await setVariant("dg-white info-on dc-chip grid-2 ln-cosmic tb-cosmic br-corner bt-plain");
 await page.screenshot({ path: path.join(outDir, "mock-main.png") });
 
 // Variant crops.
 const box = sel => page.evaluate(s => { const r = document.querySelector(s).getBoundingClientRect(); return { x: r.left, y: r.top, width: r.width, height: r.height }; }, sel);
 const grow = (b, p) => ({ x: Math.max(0, b.x - p), y: Math.max(0, b.y - p), width: b.width + 2 * p, height: b.height + 2 * p });
-const shot = async (clip) => (await page.screenshot({ clip })).toString("base64");
+const shot = async (c) => {
+  const x = Math.max(0, c.x), y = Math.max(0, c.y);
+  const clip = { x, y, width: Math.min(1920, c.x + c.width) - x, height: c.y + c.height - y };
+  return (await page.screenshot({ clip, fullPage: true })).toString("base64");
+};
 const groups = [];
-const base = { dc: "dc-chip", grid: "grid-2", ln: "ln-cosmic", tb: "tb-cosmic", br: "br-corner", bt: "bt-plain" };
+const base = { dg: "dg-white", info: "info-on", dc: "dc-chip", grid: "grid-2", ln: "ln-cosmic", tb: "tb-cosmic", br: "br-corner", bt: "bt-plain" };
 const cls = o => Object.values({ ...base, ...o }).join(" ");
 async function group(title, note, key, opts, clipFn, width = 880) {
   const items = [];
   for (const [v, label] of opts) { await setVariant(cls({ [key]: v })); items.push({ label, img: await shot(await clipFn()) }); }
   groups.push({ title, note, items, width });
 }
+const full = async () => ({ x: 0, y: 0, width: 1920, height: 1080 });
+await group("0a. 背景の斜めデザイン（第2版で追加）", "細い斜線・淡い斜めの帯・ハッチ・＋マーク。パネルの下に敷き、映像には重ねない", "dg",
+  [["dg-white", "A 白（推奨）＋緑の斜線"], ["dg-green", "B 緑"], ["dg-off", "C 無し（第1版）"]], async () => ({ x: 740, y: 70, width: 1180, height: 560 }), 600);
+await group("0b. 情報レイヤー（第2版で追加）", "SYSTEM 表、信号経路の帯、デッキごとの LAYER/合成/出力/BPM 比、大きな透かし番号、縦ラベル、バーコード", "info",
+  [["info-on", "A あり（推奨）"], ["info-off", "B 無し（第1版）"]], full, 900);
 const deckHead = async () => { const a = await box(".deck:nth-child(1)"), b = await box(".deck:nth-child(2)"); return { x: a.x - 6, y: a.y - 6, width: b.x + b.width - a.x + 12, height: 120 }; };
 await group("1. デッキ色の扱い", "デッキ色をどこまで使うか（ON AIR 枠＝緑、KEY＝シアン外枠は共通）", "dc",
   [["dc-chip", "A 小チップのみ（推奨）"], ["dc-line", "B 上辺の細線を全幅"], ["dc-text", "C 番号をデッキ色"]], deckHead);
