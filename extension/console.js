@@ -1049,8 +1049,12 @@ function seekTraceMaybeDone(d) {
   const tr = d._seekTrace;
   if (!tr || tr.done || !tr.conv) return;
   // Seek: wait for the bridge record and cover release. Bend (no cover,
-  // no bridge seek): convergence alone ends the record.
-  if ((tr.bridge && tr.unfreeze) || (!tr.cover && !tr.bridge)) seekTraceFinish(d);
+  // no bridge seek): convergence ends the record, but only after a grace
+  // period: on a fast buffered seek the convergence report can arrive
+  // before the cover stamp and bridge record, and finishing here would
+  // mislabel the seek as a bend and lose the cover stamp.
+  if (tr.bridge && tr.unfreeze) seekTraceFinish(d);
+  else if (!tr.cover && !tr.bridge) setTimeout(() => { if (!tr.done && !tr.cover && !tr.bridge) seekTraceFinish(d); else seekTraceMaybeDone(d); }, 300);
   else if (tr.cover && tr.unfreeze && !tr.bridge) setTimeout(() => { if (!tr.done) seekTraceFinish(d); }, 300);
 }
 function seekTraceFinish(d, incomplete) {

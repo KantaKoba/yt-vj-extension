@@ -316,7 +316,12 @@ function ytvjCreateEngine(opts) {
       // when the target is buffered). If the bridge bends instead, the
       // video keeps moving, so the cover drops on its "bend" report.
       const jumped = (prevExp != null && Math.abs(exp - prevExp) > 0.5) || (ds && Math.abs(ds.pos - exp) > 1.0);
-      if ((jumped || (ds && ds.seeking)) && !seekPending) {
+      // A user jump re-arms the cover even if an earlier cover (e.g. from
+      // load-time seeking) is still pending: without this, the pending
+      // cover swallows the press (no freeze frame for the user's seek,
+      // release keyed to the old seek). jumped is true only on the
+      // syncNow right after the rebase, so re-arming cannot repeat.
+      if ((jumped || (ds && ds.seeking)) && (!seekPending || jumped)) {
         seekPending = true; seekStartAt = now;
         // Bridge seeks after this cover started count toward release.
         coverSeq = ds && ds.seekSeq != null ? ds.seekSeq - (ds.seeking ? 1 : 0) : null;

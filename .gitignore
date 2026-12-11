@@ -2,3 +2,5 @@ node_modules/
 tests/package-lock.json
 tests/*.png
 extension/_metadata/
+# Y1 fonts (YutaONE): licence forbids redistribution; placed locally only.
+extension/fonts/Y1*
