@@ -41,13 +41,19 @@ Write-Host "Extracted: v$version -> $dest\extension"
 Write-Host "If the console is open, it reloads itself within a few seconds."
 Write-Host "If not, launch it from the extension icon."
 
-$listener = New-Object System.Net.HttpListener
-$listener.Prefixes.Add("http://127.0.0.1:18765/")
-# A previous run may still hold the port for a few seconds; retry.
+# Serve the new version on 127.0.0.1:18765 for 120 seconds so the open
+# console notices and reloads itself. A raw TcpListener is used instead
+# of HttpListener: it needs no URL reservation and cannot hit prefix
+# conflicts with a previous run's registration.
+$tcp = $null
 $started = $false
-for ($i = 0; $i -lt 15; $i++) {
-    try { $listener.Start(); $started = $true; break }
-    catch { Start-Sleep -Seconds 2 }
+for ($i = 0; $i -lt 30; $i++) {
+    try {
+        $tcp = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 18765)
+        $tcp.Start()
+        $started = $true
+        break
+    } catch { Start-Sleep -Seconds 2 }
 }
 if (-not $started) {
     Write-Host "Port 18765 is busy (another update window may be open)."
@@ -55,17 +61,26 @@ if (-not $started) {
     Read-Host "Press Enter to exit"
     exit 1
 }
-$deadline = (Get-Date).AddSeconds(90)
+Write-Host "Serving version v$version on port 18765 for 120 seconds..."
+$body = [System.Text.Encoding]::UTF8.GetBytes($version)
+$head = "HTTP/1.1 200 OK`r`nContent-Type: text/plain`r`nAccess-Control-Allow-Origin: *`r`nContent-Length: $($body.Length)`r`nConnection: close`r`n`r`n"
+$headBytes = [System.Text.Encoding]::ASCII.GetBytes($head)
+$deadline = (Get-Date).AddSeconds(120)
 try {
     while ((Get-Date) -lt $deadline) {
-        $ctx = $listener.GetContext()
-        $body = [System.Text.Encoding]::UTF8.GetBytes($version)
-        $ctx.Response.ContentType = "text/plain"
-        $ctx.Response.Headers.Add("Access-Control-Allow-Origin", "*")
-        $ctx.Response.OutputStream.Write($body, 0, $body.Length)
-        $ctx.Response.Close()
+        if (-not $tcp.Pending()) { Start-Sleep -Milliseconds 200; continue }
+        $client = $tcp.AcceptTcpClient()
+        try {
+            $stream = $client.GetStream()
+            $stream.ReadTimeout = 2000
+            $buf = New-Object byte[] 4096
+            try { [void]$stream.Read($buf, 0, $buf.Length) } catch {}
+            $stream.Write($headBytes, 0, $headBytes.Length)
+            $stream.Write($body, 0, $body.Length)
+            $stream.Flush()
+        } catch {} finally { $client.Close() }
     }
 } finally {
-    $listener.Stop()
+    $tcp.Stop()
 }
 Write-Host "Done."
