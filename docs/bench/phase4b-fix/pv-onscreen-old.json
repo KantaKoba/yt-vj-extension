@@ -1,0 +1,1 @@
+{"ext":"v690/extension","css":null,"recvFps":[11.3,11.3,11.3,11.3],"monitors":"in,in,in,in","rafFps":24,"pvDrawsPerSec":13.3,"framesShown":272,"delayMs":{"p50":41,"p90":46,"max":92},"longTasks":0,"longTaskMs":0,"live":{"framesChange":[true,true,true,true],"driftMs":[-51,-49,-49,-48]}}

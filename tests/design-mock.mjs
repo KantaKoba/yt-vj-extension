@@ -24,7 +24,7 @@ for (const f of ["Y1CosmicIndustry.otf", "Y1LoveSquare.otf", "Y1AxelBox.otf"])
   if (!fs.existsSync(path.join(extPath, "fonts", f))) console.log("WARN missing font (fallback shown):", f);
 
 const ctx = await chromium.launchPersistentContext("", {
-  channel: "chromium", viewport: { width: 1920, height: 1080 },
+  channel: "chromium", viewport: { width: +(process.env.W || 1920), height: +(process.env.H || 1080) },
   args: [`--load-extension=${extPath}`, `--disable-extensions-except=${extPath}`, "--autoplay-policy=no-user-gesture-required"]
 });
 await ctx.route("**://www.youtube-nocookie.com/embed/**", r => r.fulfill({ contentType: "text/html", body: mockHtml }));

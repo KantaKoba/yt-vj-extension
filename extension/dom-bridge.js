@@ -241,10 +241,19 @@
     const pl = video.closest(".html5-video-player");
     return pl ? pl.classList.contains("ad-showing") : !!document.querySelector(".ad-showing");
   }
+  // Chrome stops rAF in a cross-origin iframe that is scrolled out of
+  // view. The console's monitor players sit below the PROGRAM row, so
+  // with a short window they are often offscreen: rAF alone would stop
+  // the preview frames and the sync correction of the audio-owning
+  // player. A timer takes over whenever rAF has been silent for 100ms
+  // (timers keep running offscreen); on screen it never fires a step.
+  let lastLoopAt = 0;
   function loop() {
     requestAnimationFrame(loop);
+    lastLoopAt = Date.now();
     step();
   }
+  setInterval(() => { if (Date.now() - lastLoopAt > 100) step(); }, 50);
   function step() {
     if (!video || !sync || !sync.id) return;
     maybePvFrame();

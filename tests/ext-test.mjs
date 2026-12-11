@@ -468,6 +468,39 @@ const roWrites = await page.evaluate(async () => {
 });
 check("read-outs write only on change", roWrites === 0, String(roWrites) + " " + JSON.stringify(await page.evaluate(() => (window.__roW || []).slice(0, 12))));
 
+// ---- Phase 4 Step B fixes (user report on v6.9.0) ----
+// 1) Monitors scrolled out of view: Chrome stops rAF in that iframe, so
+// the bridge must keep stepping on its timer. Preview frames keep coming
+// and the monitor player stays on the shared clock.
+await page.setViewportSize({ width: 1280, height: 360 });
+await page.evaluate(() => { document.activeElement && document.activeElement.blur(); window.scrollTo(0, 0); });
+await sleep(1500);
+const off = await page.evaluate(async () => {
+  const r = decks[0].el.querySelector(".monitor").getBoundingClientRect();
+  const offscreen = r.top >= innerHeight;
+  const n0 = decks[0]._pvN || 0;
+  await new Promise(res => setTimeout(res, 1500));
+  const ds = decks[0].player.domState;
+  return { offscreen, fps: ((decks[0]._pvN || 0) - n0) / 1.5, driftMs: ds ? Math.round((ds.pos - ytvjExpected(decks[0].sync, Date.now())) * 1000) : null };
+});
+check("preview frames keep coming with the monitor offscreen", off.offscreen && off.fps >= 8, JSON.stringify(off));
+check("offscreen monitor stays on the shared clock", off.offscreen && off.driftMs != null && Math.abs(off.driftMs) < 300, JSON.stringify(off));
+// 2) PROGRAM block: SYSTEM never drops under the preview; at a medium
+// width it sits under the mixer in the right-hand column.
+await page.setViewportSize({ width: 1530, height: 860 });
+await sleep(300);
+check("SYSTEM stays in the right column (1530px)", await page.evaluate(() => {
+  const pv = document.querySelector("#previewBox").getBoundingClientRect(), sys = document.querySelector(".sysPanel")?.getBoundingClientRect(), mx = document.querySelector("#mixer").getBoundingClientRect();
+  return !!sys && sys.left >= pv.right - 1 && sys.top >= mx.bottom - 1;
+}));
+await page.setViewportSize({ width: 1280, height: 720 });
+// 3) Numbers are not set in CosmicIndustry (5/S, 4/Y, 1/I look alike).
+check("numbers use a font with distinct 5/S and 4/Y", await page.evaluate(() => {
+  const ff = el => getComputedStyle(el).fontFamily;
+  const els = [document.querySelector("#targetBpm"), decks[0].srcInput, decks[0].el.querySelector('[data-n="5000"]'), decks[0].rateEl, document.querySelector('[data-mchval="0"]')];
+  return els.every(e => e && /Orbitron/.test(ff(e).split(",")[0]));
+}));
+
 // ---- Phase 2.5 ----
 // FALLBACK removed; deck label only on the preview, never the output.
 check("FALLBACK removed", await page.evaluate(() => !document.querySelector("#fallbackBtn")) && await outPage.evaluate(() => !document.querySelector("#stageFallback")));

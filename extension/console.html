@@ -80,6 +80,9 @@
     </div>
     <div class="pvFoot"><span class="micro">+ PREVIEW 480×270 · CONSOLE COMPOSITE</span><span class="micro">BRIDGE <b id="pvFps">0</b> FPS / DECK +</span></div>
   </div>
+  <!-- Mixer and SYSTEM share the right-hand column: side by side when
+       wide, SYSTEM under the mixer when narrow (never under the preview). -->
+  <div class="progSide">
   <div id="mixer" title="レイヤー方式：上の行ほど上に重なる（DECK 1 が最下層）。フェーダー＝透明度、上のレイヤーが100%なら下は見えない。BYP＝一時的に出さない、SOLO＝そのレイヤーだけ出す。">
     <div class="mixHead"><span class="micro">LAYER STACK <b>▲</b> TOP <span class="secIdx">&nbsp;/01</span></span><span class="micro">OPACITY / BLEND / KEY / BYP / SOLO</span></div>
     <div id="mixerChannels"></div>
@@ -102,6 +105,7 @@
     <div><span class="micro">LAYER MIX</span><div class="meter" id="sysMeter"></div></div>
     <div class="sysFoot"><div><div class="barcode"></div><div class="micro" id="sysCode">YTVJ</div></div><div class="dotGrid"></div></div>
   </aside>
+  </div>
 </div>
 <main>
   <section>
