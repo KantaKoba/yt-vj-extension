@@ -84,11 +84,8 @@ function captureLastFrame(d) {
 }
 function drawSnapToCanvas(d) {
   if (!d._snapImg) return false;
-  const c = d.canvas;
-  c.width = d._snapImg.naturalWidth;
-  c.height = d._snapImg.naturalHeight;
-  c.getContext("2d").drawImage(d._snapImg, 0, 0);
-  c.style.display = "block";
+  ytvjDrawSnap(d.canvas, d._snapImg);
+  d.canvas.style.display = "block";
   return true;
 }
 function showLastFrame(d) {
@@ -128,11 +125,10 @@ function makeSlot(i) {
     // output player stays muted.
     applyAudio: () => { d.player.setVolume(0); d.player.mute(); },
     applyCc: sd => { const c = (f, a) => d.player.cmd(f, a); if (sd && sd.ccOn) ytvjCaptionsOn(c); else ytvjCaptionsOffRepeat(c); },
-    onSnap: data => {
-      const img = new Image();
-      img.onload = () => { d._snapImg = img; if (d._seekFreeze || (d.sync && d.sync.paused)) drawSnapToCanvas(d); };
-      img.src = data;
-    },
+    onSnap: data => ytvjSnapSource(data, img => {
+      d._snapImg = ytvjSnapReplace(d._snapImg, img);
+      if (d._seekFreeze || (d.sync && d.sync.paused)) drawSnapToCanvas(d);
+    }),
     onPauseStart: () => { d._seekFreeze = false; if (!drawSnapToCanvas(d)) snapshot(d); },
     onPlayStart: () => { d._seekFreeze = false; d.canvas.style.display = "none"; },
     // Seek freeze: cover YouTube's seek buffering (black frame + spinner)

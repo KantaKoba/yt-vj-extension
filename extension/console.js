@@ -128,15 +128,13 @@ function makeDeck(i) {
     // if a seek freeze is showing, redraw it with this exact frame.
     onSnap: (data, at) => {
       const tr = d._seekTrace, recv = ytvjNow();
-      const img = new Image();
-      img.onload = () => {
-        d._snapImg = img;
+      ytvjSnapSource(data, img => {
+        d._snapImg = ytvjSnapReplace(d._snapImg, img);
         if (d._monFrozen) {
           drawSnapToMon(d);
           if (tr && tr.press && at >= tr.press && !tr.snapShown) { tr.snapSent = at; tr.snapRecv = recv; tr.snapShown = ytvjNow(); }
         }
-      };
-      img.src = data;
+      });
     },
     // Video ended: restart from the beginning.
     onEnded: () => { rebase(d, { currentTime: 0 }); sendState(); }
@@ -580,9 +578,7 @@ function monCaptureFrame(d) {
 }
 function drawSnapToMon(d) {
   if (!d._snapImg || !d.monCanvas) return false;
-  d.monCanvas.width = d._snapImg.naturalWidth;
-  d.monCanvas.height = d._snapImg.naturalHeight;
-  d.monCanvas.getContext("2d").drawImage(d._snapImg, 0, 0);
+  ytvjDrawSnap(d.monCanvas, d._snapImg);
   d.monCanvas.style.display = "block";
   return true;
 }

@@ -180,7 +180,7 @@ check("beat display removed", await page.evaluate(() => !document.querySelector(
 // Bridge frame snapshot arrives (press-moment freeze source)
 let snapOk = false;
 for (let i = 0; i < 40; i++) {
-  if (await page.evaluate(() => !!(decks[0]._snapImg && decks[0]._snapImg.naturalWidth > 0))) { snapOk = true; break; }
+  if (await page.evaluate(() => !!(decks[0]._snapImg && (decks[0]._snapImg.naturalWidth || decks[0]._snapImg.width) > 0))) { snapOk = true; break; }
   await sleep(150);
 }
 check("bridge snapshot received", snapOk, await page.evaluate(() => JSON.stringify({ dsKeys: decks[0].player.domState ? Object.keys(decks[0].player.domState) : null, snapData: decks[0].player.snapData ? decks[0].player.snapData.length : null })) + " probe:" + JSON.stringify(await frame.evaluate(() => {

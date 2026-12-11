@@ -14,6 +14,10 @@
   let lastSeekTarget = null;
   let lastReport = 0;
   let seekingSince = 0;
+  // Correction plan for the parent: "bend" while closing a visible gap
+  // by playbackRate, so a freeze cover raised on the skip is released
+  // at once instead of hiding the glide until it converges.
+  let plan = null;
   // Seek latency trace (measurement only). Timestamps are absolute
   // epoch ms (timeOrigin + now) so the parent can line them up with
   // its own press/landing/cover events across documents.
@@ -65,23 +69,41 @@
       pos: video.currentTime, paused: video.paused,
       readyState: video.readyState, duration: video.duration || 0,
       seeking: !!video.seeking, rate: video.playbackRate,
-      muted: !!video.muted, volume: video.volume, ended: !!video.ended
+      muted: !!video.muted, volume: video.volume, ended: !!video.ended, plan
     }, extra || {}), "*");
   }
   // Frame snapshot for the parent's freeze cover. Captured here, in
-  // the embed frame, synchronously BEFORE a seek/pause lands, so the
-  // parent can hold the exact frame from the moment of the press
-  // instead of YouTube's black buffering frame. MSE-fed video draws
-  // to canvas without tainting it; failures are ignored (the parent
-  // falls back to its tabCapture frame).
+  // the embed frame, BEFORE a seek/pause lands, so the parent can hold
+  // the exact frame from the moment of the press instead of YouTube's
+  // black buffering frame. MSE-fed video draws to canvas without
+  // tainting it; failures are ignored (the parent falls back to its
+  // tabCapture frame).
+  // Fast path: createImageBitmap copies the current frame when called,
+  // so the seek can be issued right after; the bitmap is transferred
+  // to the parent (no JPEG encode here, no decode there). The JPEG
+  // data URL path remains as fallback.
   const snapCanvas = document.createElement("canvas");
-  let lastSnapAt = 0;
+  let lastSnapAt = 0, snapBitmapOk = typeof createImageBitmap === "function";
   function sendSnap() {
     if (!video || !video.videoWidth) return;
+    const w = Math.min(1280, video.videoWidth);
+    const h = Math.max(2, Math.round(w * video.videoHeight / video.videoWidth));
+    lastSnapAt = Date.now();
+    if (snapBitmapOk) {
+      const t0 = T();
+      let p;
+      try { p = createImageBitmap(video, { resizeWidth: w, resizeHeight: h }); } catch (e) { p = Promise.reject(e); }
+      lastSnapCost = { at: t0, draw: T() - t0, enc: 0, kb: 0 };
+      p.then(bm => {
+        window.parent.postMessage({ ytvjDom: 1, type: "snap", bitmap: bm, at: T() }, "*", [bm]);
+      }).catch(e => {
+        snapBitmapOk = false;
+        report({ snapErr: "bitmap: " + String(e && e.message || e) });
+      });
+      return;
+    }
     try {
       const t0 = T();
-      const w = Math.min(1280, video.videoWidth);
-      const h = Math.max(2, Math.round(w * video.videoHeight / video.videoWidth));
       snapCanvas.width = w; snapCanvas.height = h;
       snapCanvas.getContext("2d").drawImage(video, 0, 0, w, h);
       const t1 = T();
@@ -89,7 +111,6 @@
       const t2 = T();
       window.parent.postMessage({ ytvjDom: 1, type: "snap", data, at: t2 }, "*");
       lastSnapCost = { at: t0, draw: t1 - t0, enc: t2 - t1, kb: Math.round(data.length / 1024) };
-      lastSnapAt = Date.now();
     } catch (e) { if (!sendSnap._errReported) { sendSnap._errReported = true; report({ snapErr: String(e && e.message || e) }); } }
   }
   function hello() {
@@ -115,6 +136,7 @@
     if (d.cmd === "sync") { sync = d.sync; syncRecvAt = T(); }
   });
 
+  const SEEK_MIN_BUFFERED = 0.5;
   function expected(now) {
     if (!sync || !sync.id) return 0;
     if (sync.paused) return sync.currentTime || 0;
@@ -159,7 +181,12 @@
         const diff = exp - video.currentTime;
         // Original youtube-vj thresholds: seek at >=1.0s diff, strong
         // rate bend below that (adjustment up to +-1.0, eased curve).
-        if (Math.abs(diff) >= 1.0) {
+        // Exception: when the target is already buffered, a seek lands
+        // in tens of ms while a bend needs ~1.5s for a 1s skip (the
+        // backward bend floors at 0.25x), so seek from SEEK_MIN_BUFFERED.
+        const adiff = Math.abs(diff);
+        if (adiff >= 1.0 || (adiff >= SEEK_MIN_BUFFERED && bufferedAt(exp) >= 0)) {
+          plan = "seek";
           const sameTarget = lastSeekTarget != null && Math.abs(exp - lastSeekTarget) < 0.05 && now - lastSeekAt < 2000;
           if (!sameTarget && now - lastSeekAt > 300 && video.readyState >= 2) {
             const tr = traceStart(exp);
@@ -171,7 +198,8 @@
             report();
           }
         } else {
-          const adiff = Math.abs(diff);
+          const p = adiff >= 0.4 ? "bend" : null;
+          if (p !== plan) { plan = p; lastReport = 0; } // report the new plan this frame
           const adj = adiff <= 0.015 ? 0 : Math.sign(diff) * Math.pow(Math.min(adiff / 0.5, 1), 0.7);
           const target = Math.max(0.25, Math.min(2, (sync.rate || 1) * (1 + adj)));
           if (Math.abs(video.playbackRate - target) > 0.005) video.playbackRate = target;

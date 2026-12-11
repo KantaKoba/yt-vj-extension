@@ -113,7 +113,7 @@ function ytvjCreatePlayer(iframe, onStateChange) {
     let data; try { data = typeof e.data === "string" ? JSON.parse(e.data) : e.data; } catch (_) { return; }
     if (data && data.ytvjDom === 1) {
       if (data.type === "hello") p.dom = true;
-      if (data.type === "snap") { p.snapData = data.data; if (p.onSnap) p.onSnap(data.data, data.at); return; }
+      if (data.type === "snap") { const snap = data.bitmap || data.data; p.snapData = snap; if (p.onSnap) p.onSnap(snap, data.at); return; }
       if (data.type === "trace") { if (p.onTrace) p.onTrace(data.trace); return; }
       if (data.type === "state") {
         p.dom = true;
@@ -194,6 +194,25 @@ function ytvjCreatePlayer(iframe, onStateChange) {
 //   0.25x with a keeper, so OBS never sees YouTube's center play button;
 //   non-freeze mode (console monitor) pauses for real. Both are driven
 //   by the same paused flag, so Deck and output stop together.
+// Bridge snapshots arrive as a transferred ImageBitmap (fast path) or
+// a JPEG data URL (fallback); cb gets a drawable source either way.
+function ytvjSnapSource(data, cb) {
+  if (typeof data !== "string") { cb(data); return; }
+  const img = new Image();
+  img.onload = () => cb(img);
+  img.src = data;
+}
+// Replace a held snapshot, releasing the previous bitmap's memory.
+function ytvjSnapReplace(old, next) {
+  if (old && old !== next && typeof old.close === "function") old.close();
+  return next;
+}
+function ytvjDrawSnap(canvas, src) {
+  canvas.width = src.naturalWidth || src.width;
+  canvas.height = src.naturalHeight || src.height;
+  canvas.getContext("2d").drawImage(src, 0, 0);
+}
+
 // Absolute epoch ms with sub-ms resolution, comparable across frames.
 function ytvjNow() { return performance.timeOrigin + performance.now(); }
 
@@ -285,9 +304,12 @@ function ytvjCreateEngine(opts) {
         if (onFirstPlay) onFirstPlay(sd);
         return;
       }
-      const jumped = (prevExp != null && Math.abs(exp - prevExp) > 1.0) || (ds && Math.abs(ds.pos - exp) > 1.0);
+      // A skip of >0.5s raises the cover at press (the bridge seeks it
+      // when the target is buffered). If the bridge bends instead, the
+      // video keeps moving, so the cover drops on its "bend" report.
+      const jumped = (prevExp != null && Math.abs(exp - prevExp) > 0.5) || (ds && Math.abs(ds.pos - exp) > 1.0);
       if ((jumped || (ds && ds.seeking)) && !seekPending) { seekPending = true; seekStartAt = now; if (onSeekStart) onSeekStart(sd); }
-      if (seekPending && ds && !ds.seeking && ds.readyState >= 2 && Math.abs(ds.pos - exp) < 0.4) {
+      if (seekPending && ds && !ds.seeking && ds.readyState >= 2 && (Math.abs(ds.pos - exp) < 0.4 || ds.plan === "bend")) {
         seekPending = false;
         // A seek can leave the player muted (YouTube re-runs its
         // playback start logic after buffering). Force audio on
