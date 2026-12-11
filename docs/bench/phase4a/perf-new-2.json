@@ -1,0 +1,35 @@
+{
+ "ext": "/home/kobayashi/youtube-sync-vj-extension/yt-vj-extension/extension",
+ "decks": 4,
+ "windowMs": 10000,
+ "console": {
+  "layoutsPerSec": 3,
+  "styleRecalcsPerSec": 30.1,
+  "scriptMsPerSec": 5.7,
+  "taskMsPerSec": 60.6,
+  "tabCaptureRunning": false
+ },
+ "output": {
+  "layoutsPerSec": 0,
+  "styleRecalcsPerSec": 0,
+  "scriptMsPerSec": 1.7,
+  "taskMsPerSec": 60.6,
+  "tabCaptureRunning": false
+ },
+ "preview": {
+  "marks": [
+   null,
+   null,
+   null,
+   null
+  ],
+  "deck1FramesPerSec": 15
+ },
+ "skip": {
+  "n": 10,
+  "recv": 1,
+  "decideMinusRecv": 0,
+  "set": 1,
+  "unfreeze": 17
+ }
+}

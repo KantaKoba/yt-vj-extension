@@ -35,7 +35,7 @@
       <div class="advPanel">
         <div class="lipsync-box" title="LipSyncの遅延校正">
           <label>LIPSYNC校正</label>
-          <input id="lsCalib" type="range" min="-500" max="500" step="10" value="0">
+          <input id="lsCalib" type="range" min="-500" max="500" step="10" value="0" list="ticks0">
           <span id="lsCalibVal">0ms</span>
         </div>
         <div><button id="cropBtn" class="active" title="YouTubeの上下のUIを隠す">UIクロップ</button></div>
@@ -72,8 +72,6 @@
       <tr><td>Space</td><td>対象デッキ（KEY表示）再生/停止</td></tr>
       <tr><td>S / F / V</td><td>SYNC切替 / TAP SYNC（位相） / TAP BPM（BPM測定）</td></tr>
       <tr><td>← →</td><td>±1秒スキップ（Shift+で±100ms、Alt+で±5秒）</td></tr>
-      <tr><td>G</td><td>小節頭へ</td></tr>
-      <tr><td>L</td><td>Loop 4→8→16拍→OFF</td></tr>
       <tr><td>B</td><td>ブラックアウト</td></tr>
       <tr><td>M</td><td>ミュート切替</td></tr>
       <tr><td>T</td><td>Tap Tempo</td></tr>
@@ -85,5 +83,11 @@
 </div>
 <script src="shared.js"></script>
 <script src="console.js"></script>
+<!-- Detent tick marks for the sliders (Phase 4 Step A). -->
+<datalist id="ticks0-50-100"><option value="0"></option><option value="50"></option><option value="100"></option></datalist>
+<datalist id="ticks100"><option value="100"></option></datalist>
+<datalist id="ticks50"><option value="50"></option></datalist>
+<datalist id="ticks0"><option value="0"></option></datalist>
+<datalist id="ticksHue"><option value="0"></option><option value="360"></option></datalist>
 </body>
 </html>

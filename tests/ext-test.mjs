@@ -229,7 +229,10 @@ check("video restarts at end", restarted);
 // Seek bar click to ~50% (wait for duration first: a click before the
 // duration lands seeks to 0)
 await page.waitForFunction(() => decks[0].sync.duration > 0, null, { timeout: 10000 });
+// Phase 4 made the preview taller, which pushed the bar below the
+// 1280x720 test viewport; scroll it in before clicking.
 const box = await page.evaluate(() => {
+  decks[0].progEl.scrollIntoView({ block: "center" });
   const r = decks[0].progEl.getBoundingClientRect();
   return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
 });
@@ -288,7 +291,9 @@ let e = await effs();
 check("D1 and D2 both 100% (no crossfader dip)", e[0] === 1 && e[1] === 1, e.join(","));
 await setLayers([1, 1, 0, 0], [false, true]);
 e = await effs();
-check("bypass hides D2, fader value kept", e[1] === 0 && e[0] === 1 && await page.evaluate(() => mix.ch[1] === 1 && document.querySelector('[data-mchval="1"]').textContent === "0%"), e.join(","));
+// Phase 4 replaced the "0%" text check: the % box became a number
+// input holding the fader value, dimmed while bypass/solo override it.
+check("bypass hides D2, fader value kept", e[1] === 0 && e[0] === 1 && await page.evaluate(() => { const n = document.querySelector('[data-mchval="1"]'); return mix.ch[1] === 1 && n.value === "100" && n.classList.contains("overridden"); }), e.join(","));
 await setLayers([1, 1, 0, 0], [false, false]);
 check("bypass off restores D2", (await effs())[1] === 1);
 await setLayers([1, 1, 0, 0], [], 0);
@@ -349,6 +354,66 @@ check("output shows the solo layer only", op === "0/hidden 0.6/visible", op);
 await setLayers([1, 0, 0, 0], [false, false], -1);
 // One key at a time: Z then X would cancel out on the old crossfader.
 check("Z/X keys do nothing", await page.evaluate(() => ["z", "x"].every(k => { const before = JSON.stringify(mix); document.dispatchEvent(new KeyboardEvent("keydown", { key: k })); return JSON.stringify(mix) === before; })));
+
+// ---- Phase 4 Step A: UI function changes ----
+const trimSet = v => page.evaluate(v => { const s = decks[0].el.querySelector("[data-trim]"); s.value = v; s.dispatchEvent(new Event("input")); return { v: s.value, trim: decks[0].trim, rate: decks[0].sync.rate }; }, v);
+check("trim range 50-150%", await page.evaluate(() => { const s = decks[0].el.querySelector("[data-trim]"); return s.min === "50" && s.max === "150"; }));
+let tr = await trimSet(120);
+check("trim 120% reaches the effective rate", tr.trim === 120 && Math.abs(tr.rate - 1.2) < 1e-6, JSON.stringify(tr));
+tr = await trimSet(98);
+check("trim 98 snaps to 100", tr.v === "100" && tr.trim === 100, JSON.stringify(tr));
+const faderSet = v => page.evaluate(v => { const s = document.querySelector('[data-mch="1"]'); s.value = v; s.dispatchEvent(new Event("input")); return s.value + "/" + mix.ch[1]; }, v);
+check("layer fader 48 snaps to 50", await faderSet(48) === "50/0.5");
+check("layer fader 97 snaps to 100", await faderSet(97) === "100/1");
+check("layer fader 60 stays 60", await faderSet(60) === "60/0.6");
+await faderSet(0);
+check("detent ticks on layer faders and trim", await page.evaluate(() => {
+  const ok = el => el.list && [...el.list.options].length > 0;
+  return [...document.querySelectorAll("[data-mch]")].every(ok) && ok(decks[0].el.querySelector("[data-trim]"));
+}));
+check("transport order with play/pause in the middle", await page.evaluate(() =>
+  [...decks[0].toggleBtn.parentElement.querySelectorAll("button")].map(b => b.dataset.act === "toggle" ? "toggle" : b.textContent).join(",")) === "-5s,-1s,-0.1s,toggle,+0.1s,+1s,+5s");
+check("bar-head and Loop buttons removed", await page.evaluate(() => !document.querySelector('[data-act="bar"]') && !document.querySelector("[data-loop]")));
+check("key help has no G / L rows", await page.evaluate(() => [...document.querySelectorAll("#keyHelp td:first-child")].every(td => !["G", "L"].includes(td.textContent.trim()))));
+// % typed into the layer box applies on Enter.
+// (Guarded so the old version, where this is a plain text, FAILs
+// instead of aborting the run.)
+if (await page.evaluate(() => document.querySelector('[data-mchval="1"]').tagName === "INPUT")) {
+  await page.fill('[data-mchval="1"]', "30");
+  await page.press('[data-mchval="1"]', "Enter");
+}
+check("typed 30% sets fader and effective opacity", await page.evaluate(() => mix.ch[1] === 0.3 && document.querySelector('[data-mch="1"]').value === "30" && ytvjEffOpacity(mix, 1) === 0.3));
+await faderSet(0);
+// Beat squares: 120 BPM, phaseRef 0, paused at 1.0s = beat 3.
+await page.evaluate(() => { const d = decks[0]; d.sourceBpm = 120; d.phaseRef = 0; if (!d.sync.paused) playPause(0, false); seekTo(0, 1.0); });
+await sleep(150);
+const litBeats = () => page.evaluate(() => [...decks[0].el.querySelectorAll(".beatInd i")].map(x => x.classList.contains("on") ? 1 : 0).join(""));
+let lit = await litBeats();
+check("beat indicator: 3rd square at 1.0s / 120 BPM", lit === "0010", lit);
+// G / L do nothing now (old G jumped to the bar head, L set a loop).
+const posBefore = await page.evaluate(() => decks[0].sync.currentTime);
+await page.keyboard.press("g"); await page.keyboard.press("l");
+await sleep(150);
+check("G / L keys do nothing", await page.evaluate(p => decks[0].sync.currentTime === p && !decks[0].sync.loop, posBefore));
+await page.evaluate(() => document.querySelector('[data-act="beatreset"]')?.click());
+await sleep(150);
+lit = await litBeats();
+check("beat reset makes now beat 1 (no seek)", lit === "1000" && await page.evaluate(p => Math.abs(decks[0].phaseRef - 1.0) < 1e-6 && decks[0].sync.currentTime === p, posBefore), lit);
+check("beat reset saved per video", await page.evaluate(async () => Math.abs(((await chrome.storage.local.get("v_" + decks[0].id))["v_" + decks[0].id]?.phaseRef ?? 0) - 1.0) < 1e-6));
+await page.evaluate(() => { decks[0].phaseRef = 0; playPause(0, true); });
+// The squares are written only when the beat changes: at 120 BPM over
+// 2s that is ~4 changes (2 class writes each), not one per frame.
+const beatWrites = await page.evaluate(async () => {
+  const box = decks[0].el.querySelector(".beatInd");
+  if (!box) return null;
+  let n = 0;
+  const mo = new MutationObserver(m => { n += m.length; });
+  mo.observe(box, { attributes: true, subtree: true });
+  await new Promise(r => setTimeout(r, 2000));
+  mo.disconnect();
+  return n;
+});
+check("beat squares write the DOM only on beat change", beatWrites != null && beatWrites >= 4 && beatWrites <= 12, String(beatWrites));
 
 // ---- Phase 2.5 ----
 // FALLBACK removed; deck label only on the preview, never the output.

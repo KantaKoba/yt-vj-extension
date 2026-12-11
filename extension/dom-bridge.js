@@ -272,6 +272,7 @@
           seekVideo(exp, exp); seekingSince = now;
         }
       } else seekingSince = 0;
+      // Loop has had no UI since Phase 4 (loopEnd is always 0): inert.
       if (sync.loopEnd > 0 && video.currentTime >= sync.loopEnd && now - lastSeekAt > 300 && !video.seeking) {
         sendSnap();
         seekVideo(sync.loopStart || 0, sync.loopStart || 0);

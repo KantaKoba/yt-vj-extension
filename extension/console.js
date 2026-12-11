@@ -100,21 +100,22 @@ function makeDeck(i) {
       <button data-act="tapbpm" title="拍に合わせて連打するとBPMを測る">TAP BPM</button>
       Rate <span class="rate">-</span>
       <button data-act="sync" title="Target BPMに速度を合わせて位相を揃える">SYNC</button>
-      <button data-act="tapsync" title="拍の頭で押すと、そこを小節頭として位相を合わせる">TAP SYNC</button></div>
+      <button data-act="tapsync" title="拍の頭で押すと、そこを小節頭として位相を合わせる">TAP SYNC</button>
+      <span class="beatInd" title="今の拍（左端が1拍目）"><i class="b1"></i><i></i><i></i><i></i></span>
+      <button data-act="beatreset" title="押した瞬間を1拍目にする（シーク・速度変更はしない）">拍リセット</button></div>
     <div class="row"><button data-act="lipsync" title="DJ出音にMVを自動追従させる（LipSyncブリッジが必要）">LIPSYNC OFF</button>
       <span class="lsState">-</span><span class="lsConf"><i></i></span></div>
-    <div class="row">速度微調整 <input type="range" min="90" max="110" value="100" data-trim><span class="trimVal">100%</span>
+    <div class="row">速度微調整 <input type="range" min="50" max="150" value="100" data-trim list="ticks100"><span class="trimVal">100%</span>
       <button data-act="trimreset" title="微調整を100%に戻す">リセット</button></div>
-    <div class="row"><button data-act="toggle" title="再生／停止">▶</button>
-      <button data-n="-5000">-5s</button><button data-n="-1000">-1s</button><button data-n="-100">-0.1s</button><button data-n="100">+0.1s</button><button data-n="1000">+1s</button><button data-n="5000">+5s</button>
-      <button data-act="bar">小節頭へ</button></div>
-    <div class="row">Loop <button data-loop="4">4拍</button><button data-loop="8">8拍</button><button data-loop="16">16拍</button><button data-loop="0">OFF</button></div>
+    <div class="row transport"><button data-n="-5000">-5s</button><button data-n="-1000">-1s</button><button data-n="-100">-0.1s</button>
+      <button data-act="toggle" title="再生／停止">▶</button>
+      <button data-n="100">+0.1s</button><button data-n="1000">+1s</button><button data-n="5000">+5s</button></div>
     <div class="row"><div class="progress"><div class="progress-fill"></div></div><span class="time">0:00 / 0:00</span></div>
-    <div class="row">音量 <input type="range" data-vol min="0" max="100" value="100"><button data-act="mute">ミュート</button></div>
+    <div class="row">音量 <input type="range" data-vol min="0" max="100" value="100" list="ticks0-50-100"><button data-act="mute">ミュート</button></div>
     <details class="more"><summary>FX・字幕</summary>
-      <div class="row">FX 色相 <input type="range" data-hue min="0" max="360" value="0"> 彩度 <input type="range" data-sat min="0" max="200" value="100"></div>
+      <div class="row">FX 色相 <input type="range" data-hue min="0" max="360" value="0" list="ticksHue"> 彩度 <input type="range" data-sat min="0" max="200" value="100" list="ticks100"></div>
       <div class="row"><button data-fx="invert">反転</button><button data-fx="mono">モノクロ</button><button data-fx="mirror">ミラー</button>
-        ズーム <input type="range" data-zoom min="100" max="200" value="100"><button data-fx="reset">FXリセット</button></div>
+        ズーム <input type="range" data-zoom min="100" max="200" value="100" list="ticks100"><button data-fx="reset">FXリセット</button></div>
       <div class="row"><button data-act="cc">字幕 OFF</button></div>
     </details>
     <details class="more"><summary>診断・復旧</summary>
@@ -182,7 +183,7 @@ function makeDeck(i) {
   d.urlInput.addEventListener("keydown", e => { if (e.key === "Enter") loadDeck(i, d.urlInput.value); });
   d.srcInput.addEventListener("input", () => { d.sourceBpm = parseFloat(d.srcInput.value) || d.sourceBpm; applyDeck(i); saveDeckPrefs(d); });
   el.querySelector('[data-act="tapbpm"]').onclick = () => tapBpm(i);
-  el.querySelector("[data-trim]").oninput = (e) => { d.trim = +e.target.value; el.querySelector(".trimVal").textContent = d.trim + "%"; applyDeck(i); sendStateSoon(); };
+  el.querySelector("[data-trim]").oninput = (e) => { d.trim = detent(e.target, [100], 3); el.querySelector(".trimVal").textContent = d.trim + "%"; applyDeck(i); sendStateSoon(); };
   el.querySelector('[data-act="trimreset"]').onclick = () => { d.trim = 100; el.querySelector("[data-trim]").value = 100; el.querySelector(".trimVal").textContent = "100%"; applyDeck(i); sendStateSoon(); };
   // Skip buttons fire on pointerdown (not click) so the seek starts
   // at press, saving the press-release interval.
@@ -196,23 +197,23 @@ function makeDeck(i) {
   el.querySelector("h3").onclick = () => selectDeck(i);
   el.querySelector("h3").title = "クリックで拡大／もう一度で戻す";
   el.querySelector(".title").onclick = () => selectDeck(i);
-  el.querySelectorAll("[data-loop]").forEach(b => b.onclick = () => setLoop(i, parseInt(b.dataset.loop)));
   d.toggleBtn = el.querySelector('[data-act="toggle"]');
   d.toggleBtn.onpointerdown = () => playPause(i, d.sync.paused);
   holdToFire(el.querySelector('[data-act="eject"]'), () => ejectDeck(i));
-  el.querySelector('[data-act="bar"]').onclick = () => barAlign(i);
+  el.querySelector('[data-act="beatreset"]').onclick = () => beatReset(i);
+  d.beatEls = [...el.querySelectorAll(".beatInd i")];
   holdToFire(el.querySelector('[data-act="reloadmon"]'), () => { d.engine.reload(); bc.postMessage({ t: "reloadDeck", deck: i }); });
   d.progEl.onpointerdown = e => {
     const dur = posOf(d).duration; if (!dur) return;
     const r = d.progEl.getBoundingClientRect();
     seekTo(i, dur * Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)));
   };
-  el.querySelector("[data-vol]").addEventListener("input", e => setVolume(i, parseInt(e.target.value)));
+  el.querySelector("[data-vol]").addEventListener("input", e => setVolume(i, detent(e.target, [0, 50, 100], 3)));
   el.querySelector('[data-act="mute"]').onclick = () => toggleMute(i);
   el.querySelector('[data-act="cc"]').onclick = () => toggleCc(i);
-  el.querySelector("[data-hue]").addEventListener("input", e => { d.fx.hue = parseInt(e.target.value); applyFx(i); });
-  el.querySelector("[data-sat]").addEventListener("input", e => { d.fx.sat = parseInt(e.target.value); applyFx(i); });
-  el.querySelector("[data-zoom]").addEventListener("input", e => { d.fx.zoom = parseInt(e.target.value) / 100; applyFx(i); });
+  el.querySelector("[data-hue]").addEventListener("input", e => { d.fx.hue = detent(e.target, [0, 360], 6) % 360; e.target.value = d.fx.hue; applyFx(i); });
+  el.querySelector("[data-sat]").addEventListener("input", e => { d.fx.sat = detent(e.target, [100], 4); applyFx(i); });
+  el.querySelector("[data-zoom]").addEventListener("input", e => { d.fx.zoom = detent(e.target, [100], 3) / 100; applyFx(i); });
   d.monCanvas = el.querySelector(".monFreeze");
   el.querySelectorAll("[data-fx]").forEach(b => b.onclick = () => {
     const k = b.dataset.fx;
@@ -302,6 +303,24 @@ function tapSync(i) {
   const b = d.el.querySelector('[data-act="tapsync"]');
   b.classList.add("active"); setTimeout(() => b.classList.remove("active"), 200);
   sendStateSoon();
+}
+// Beat reset (TAP SYNC aid): the press moment becomes beat 1 of this
+// deck's grid. No seek and no rate change; the beat squares restart.
+function beatReset(i) {
+  const d = decks[i];
+  d.phaseRef = posOf(d).pos;
+  saveDeckPrefs(d);
+  const b = d.el.querySelector('[data-act="beatreset"]');
+  b.classList.add("active"); setTimeout(() => b.classList.remove("active"), 200);
+  sendStateSoon();
+}
+// Slider detents: within radius of a common value the slider drops onto
+// it; outside, it moves freely. Writes the snapped value back so the
+// thumb follows. Returns the value to use.
+function detent(el, points, radius) {
+  const v = +el.value;
+  for (const p of points) if (Math.abs(v - p) <= radius) { if (v !== p) el.value = p; return p; }
+  return v;
 }
 function posOf(d) {
   // The extrapolated syncData position is the single reference for every
@@ -452,8 +471,15 @@ function refreshMix() {
   decks.forEach((d, i) => {
     const eff = ytvjEffOpacity(mix, i);
     d.el.classList.toggle("onair-deck", eff > 0.02);
+    // The number box holds the fader value (what typing sets); when
+    // bypass/solo override it, it dims and its tooltip gives the real %.
     const val = document.querySelector(`[data-mchval="${i}"]`);
-    if (val) val.textContent = Math.round(eff * 100) + "%";
+    if (val) {
+      const fv = String(Math.round(mix.ch[i] * 100));
+      if (val.value !== fv && document.activeElement !== val) val.value = fv;
+      val.classList.toggle("overridden", Math.abs(eff - mix.ch[i]) > 0.001);
+      val.title = `透明度（数値を入れて Enter）／実効 ${Math.round(eff * 100)}%`;
+    }
   });
   scheduleAudio();
   sendStateSoon();
@@ -483,21 +509,30 @@ function buildMixer() {
   wrap.innerHTML = decks.map((d, i) => `
     <div class="mch" data-layer="${i}">
       <div class="mchName" style="color:${COLORS[i]}">DECK ${i + 1}</div>
-      <input type="range" min="0" max="100" value="${Math.round(mix.ch[i] * 100)}" data-mch="${i}" title="透明度">
-      <div class="mchVal" data-mchval="${i}">0%</div>
+      <input type="range" min="0" max="100" value="${Math.round(mix.ch[i] * 100)}" data-mch="${i}" title="透明度" list="ticks0-50-100">
+      <label class="mchVal"><input type="number" min="0" max="100" step="1" value="${Math.round(mix.ch[i] * 100)}" data-mchval="${i}" title="透明度（数値を入れて Enter）">%</label>
       <select class="blendSel" data-blend="${i}" title="合成モード">${BLEND_OPTIONS.map(([v, l]) => `<option value="${v}"${d.fx.blend === v ? " selected" : ""}>${l}</option>`).join("")}</select>
-      <input type="range" class="chromaRange" data-chroma="${i}" min="0" max="100" value="${d.fx.chromaK}" title="クロマキーの強さ">
+      <input type="range" class="chromaRange" data-chroma="${i}" min="0" max="100" value="${d.fx.chromaK}" title="クロマキーの強さ" list="ticks50">
       <button data-bypass="${i}" title="このレイヤーを出さない（フェーダー値は保持）">BYP</button>
       <button data-solo="${i}" title="このレイヤーだけを出す（もう一度押すと解除）">SOLO</button>
     </div>`).reverse().join("");
   wrap.querySelectorAll("[data-mch]").forEach((s) => {
-    s.oninput = () => { mix.ch[+s.dataset.mch] = +s.value / 100; refreshMix(); };
+    s.oninput = () => { mix.ch[+s.dataset.mch] = detent(s, [0, 50, 100], 3) / 100; refreshMix(); };
+  });
+  // Typed % applies on Enter or blur ("change"); a bad entry reverts.
+  wrap.querySelectorAll("[data-mchval]").forEach((n) => {
+    n.onchange = () => {
+      const j = +n.dataset.mchval, v = Math.round(+n.value);
+      if (n.value !== "" && Number.isFinite(v)) mix.ch[j] = Math.max(0, Math.min(100, v)) / 100;
+      syncMixerUI(); refreshMix();
+    };
+    n.onkeydown = (e) => { if (e.key === "Enter") n.blur(); };
   });
   wrap.querySelectorAll("[data-blend]").forEach((s) => {
     s.onchange = () => { decks[+s.dataset.blend].fx.blend = s.value; applyFx(+s.dataset.blend); };
   });
   wrap.querySelectorAll("[data-chroma]").forEach((s) => {
-    s.oninput = () => { decks[+s.dataset.chroma].fx.chromaK = +s.value; applyFx(+s.dataset.chroma); };
+    s.oninput = () => { decks[+s.dataset.chroma].fx.chromaK = detent(s, [50], 4); applyFx(+s.dataset.chroma); };
   });
   wrap.querySelectorAll("[data-bypass]").forEach((b) => {
     b.onclick = () => { const j = +b.dataset.bypass; mix.bypass[j] = !mix.bypass[j]; syncMixerUI(); refreshMix(); };
@@ -545,32 +580,9 @@ function ejectDeck(i) {
   applyPreviewState();
   sendState();
 }
-function barAlign(i) {
-  const d = decks[i];
-  const bar = 240 / d.sourceBpm;
-  seekTo(i, Math.max(0, d.phaseRef + Math.floor((posOf(d).pos - d.phaseRef) / bar) * bar));
-}
-function setLoop(i, beats) {
-  const d = decks[i];
-  if (beats) {
-    const start = posOf(d).pos;
-    const len = beats * 60 / d.sourceBpm;
-    rebase(d, { loop: { start, beats }, loopStart: start, loopEnd: start + len });
-  } else rebase(d, { loop: null, loopStart: 0, loopEnd: 0 });
-  sendState();
-}
-// Loop wrap is a syncData operation (console-owned): when the expected
-// position crosses loopEnd, rebase to loopStart. Each player also checks
-// its own position locally, so the wrap never overshoots visibly.
-setInterval(() => {
-  decks.forEach(d => {
-    if (!d.sync.id || d.sync.paused || !d.sync.loop || !d.sync.loopEnd) return;
-    if (ytvjExpected(d.sync, Date.now()) >= d.sync.loopEnd) {
-      rebase(d, { currentTime: d.sync.loopStart });
-      sendState();
-    }
-  });
-}, 100);
+// Loop was removed in Phase 4 (no UI, no keys). syncData still carries
+// loop: null, loopStart: 0, loopEnd: 0, so the engine/bridge wrap
+// checks stay inert.
 // Duration discovery: fill syncData.duration from the monitor player so
 // extrapolation clamps and the progress bar is right in both windows.
 setInterval(() => {
@@ -607,6 +619,15 @@ setInterval(() => {
     }
     const t = ytvjFmt(p.pos) + " / " + ytvjFmt(p.duration);
     if (t !== d._timeText) { d._timeText = t; d.timeEl.textContent = t; }
+    // Beat squares: touch the DOM only when the beat changes.
+    if (d.beatEls) {
+      const beat = d.sync.id && d.sourceBpm > 0 ? ((Math.floor((p.pos - d.phaseRef) * d.sourceBpm / 60) % 4) + 4) % 4 : -1;
+      if (beat !== d._beat) {
+        if (d._beat >= 0) d.beatEls[d._beat].classList.remove("on");
+        if (beat >= 0) d.beatEls[beat].classList.add("on");
+        d._beat = beat;
+      }
+    }
   });
   requestAnimationFrame(beatLoop);
 })();
@@ -750,7 +771,7 @@ chrome.storage.local.get("lsCalibMs").then(s => {
   if (sl) { sl.value = lsCalibMs; document.querySelector("#lsCalibVal").textContent = lsCalibMs + "ms"; }
 });
 document.querySelector("#lsCalib").addEventListener("input", e => {
-  lsCalibMs = parseInt(e.target.value);
+  lsCalibMs = detent(e.target, [0], 15);
   document.querySelector("#lsCalibVal").textContent = lsCalibMs + "ms";
   chrome.storage.local.set({ lsCalibMs });
 });
@@ -810,11 +831,9 @@ document.addEventListener("keydown", e => {
   else if (e.key === "ArrowLeft") nudge(i, e.shiftKey ? -100 : e.altKey ? -5000 : -1000);
   else if (e.key === "ArrowRight") nudge(i, e.shiftKey ? 100 : e.altKey ? 5000 : 1000);
   else if (e.key.toLowerCase() === "b") $("#blackoutBtn").click();
-  else if (e.key.toLowerCase() === "g") barAlign(i);
   else if (e.key.toLowerCase() === "m") toggleMute(i);
   else if (e.key.toLowerCase() === "t") $("#tapBtn").click();
   else if (e.key.toLowerCase() === "h") $("#historyDrawer").classList.toggle("open");
-  else if (e.key.toLowerCase() === "l") { const seq = [4, 8, 16, 0]; const cur = decks[i].sync.loop ? decks[i].sync.loop.beats : 0; setLoop(i, seq[(seq.indexOf(cur) + 1) % seq.length]); }
   else if (e.key === "?") $("#keyHelp").classList.toggle("open");
 });
 

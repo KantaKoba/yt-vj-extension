@@ -427,6 +427,7 @@ function ytvjCreateEngine(opts) {
       }
     } else stuckSince = 0;
     const pt = player.getCurrentTime();
+    // Loop has had no UI since Phase 4 (loopEnd is always 0): inert.
     if (sd.loop && sd.loopEnd > 0 && pt >= sd.loopEnd && now - lastSeekAt > 300) { player.seekTo(sd.loopStart || 0); lastSeekAt = now; modAcc = 0; return; }
     const diff = exp - pt;
     // Hard-seek guard: at most one seek per 500ms, and never seek into

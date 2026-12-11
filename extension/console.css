@@ -22,19 +22,22 @@ button.active{background:var(--lime);color:#000;border-color:var(--lime);font-we
 .head-btns{display:flex;gap:8px;flex-wrap:wrap;margin-left:auto}
 #fullscreenBtn{background:var(--lime);color:#000;font-weight:800;border-color:var(--lime)}
 main{padding:12px}
-#programRow{display:flex;gap:14px;padding:10px 12px 0;align-items:flex-start}
-#previewBox{flex:0 0 380px}
+#programRow{display:flex;flex-wrap:wrap;gap:14px;padding:10px 12px 0;align-items:flex-start}
+#previewBox{flex:1 1 480px;max-width:720px}
 #previewStage{position:relative;aspect-ratio:16/9;background:#000;border:2px solid var(--lime);border-radius:8px;overflow:hidden}
 #pvCanvas{position:absolute;inset:0;width:100%;height:100%;background:#000}
 #pvWait{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:7;color:var(--muted);font-size:13px;white-space:nowrap}
 #previewShield{position:absolute;inset:0;z-index:5}
 #previewLabel{position:absolute;left:8px;bottom:6px;z-index:6;font-family:var(--mono);font-weight:800;font-size:12px;color:var(--lime);text-shadow:0 1px 3px #000}
-#mixer{flex:1;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 14px}
+#mixer{flex:0 0 auto;max-width:660px;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 14px}
 #mixerChannels{display:flex;flex-direction:column;gap:6px}
-.mch{display:grid;grid-template-columns:72px minmax(80px,1fr) 44px minmax(90px,130px) 70px auto auto;gap:8px;align-items:center}
+.mch{display:grid;grid-template-columns:72px 140px 62px 130px 70px auto auto;justify-content:start;gap:8px;align-items:center}
 .mch .mchName{font-family:var(--mono);font-weight:800;font-size:13px}
 .mch input[type=range]{width:100%}
-.mch .mchVal{font-family:var(--mono);font-size:12px;color:var(--cyan);text-align:right}
+.mch .mchVal{font-family:var(--mono);font-size:12px;color:var(--cyan);display:flex;align-items:center;gap:2px}
+.mch .mchVal input{width:48px;-moz-appearance:textfield;background:#000;border:1px solid #4a4a58;border-radius:4px;min-height:26px;padding:2px 4px;font-family:var(--mono);font-size:12px;color:var(--cyan);text-align:right}
+.mch .mchVal input::-webkit-inner-spin-button,.mch .mchVal input::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
+.mch .mchVal input.overridden{opacity:.45;text-decoration:line-through}
 .mch button{min-height:28px;padding:3px 8px;font-size:12px;font-family:var(--mono);font-weight:800}
 .mch [data-bypass].active{background:#ff2a4d;border-color:#ff2a4d;color:#000}
 @media(max-width:720px){.mch{grid-template-columns:60px 1fr 40px;row-gap:4px}}
@@ -127,3 +130,11 @@ button.hold.holding::after{width:100%;transition:width .6s linear}
 .hist-item .thumb{width:96px;height:54px;object-fit:cover;border-radius:4px;background:#000;flex:0 0 96px}
 .hist-item .meta{flex:1;min-width:0}
 .hist-item.pinned{border-left:3px solid var(--lime);padding-left:6px}
+/* Phase 4 Step A: transport with play/pause in the middle; beat squares */
+.row.transport [data-act="toggle"]{min-width:52px;font-size:16px}
+.beatInd{display:inline-flex;gap:3px;align-items:center;margin:0 2px}
+.beatInd i{display:block;width:11px;height:11px;border:1px solid #556;background:#1a1a22}
+.beatInd i.b1{width:14px;height:14px;border-color:var(--lime)}
+.beatInd i.on{background:var(--cyan);border-color:var(--cyan)}
+.beatInd i.b1.on{background:var(--lime);border-color:var(--lime)}
+.deck input[data-trim]{width:120px}
