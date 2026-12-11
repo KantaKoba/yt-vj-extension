@@ -1,0 +1,287 @@
+// Automated verification for the YT-VJ BPM Sync extension.
+// Loads the unpacked extension into Playwright's Chromium, serves a mock
+// YouTube embed player (deterministic simulated clock), and exercises the
+// console + output flows end to end. Run: node ext-test.mjs
+import { chromium } from "playwright";
+import fs from "fs";
+import http from "http";
+import path from "path";
+import { fileURLToPath } from "url";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const extPath = path.resolve(here, "../extension");
+const mockHtml = fs.readFileSync(path.join(here, "mock-embed.html"), "utf8");
+const manifest = JSON.parse(fs.readFileSync(path.join(extPath, "manifest.json"), "utf8"));
+
+let pass = 0, fail = 0;
+function check(name, ok, extra = "") {
+  console.log(`${ok ? "PASS" : "FAIL"}  ${name}${extra ? "  (" + extra + ")" : ""}`);
+  ok ? pass++ : fail++;
+}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+// Update server for the auto-reload test: serves a fake newer version
+// until the test flips it back to the real one.
+let serveVersion = manifest.version;
+const updServer = http.createServer((req, res) => {
+  res.writeHead(200, { "Content-Type": "text/plain", "Access-Control-Allow-Origin": "*" });
+  res.end(serveVersion);
+});
+await new Promise(r => updServer.listen(18765, "127.0.0.1", r));
+
+const ctx = await chromium.launchPersistentContext("", {
+  channel: "chromium",
+  args: [
+    `--load-extension=${extPath}`,
+    `--disable-extensions-except=${extPath}`,
+    "--autoplay-policy=no-user-gesture-required"
+  ]
+});
+
+await ctx.route("**://www.youtube-nocookie.com/embed/**", route =>
+  route.fulfill({ contentType: "text/html", body: mockHtml }));
+const media = fs.readFileSync(path.join(here, "mock-media.webm"));
+await ctx.route("**://www.youtube-nocookie.com/mock-media.webm", route => {
+  const range = route.request().headers()["range"];
+  if (range) {
+    const m = /bytes=(\d+)-(\d*)/.exec(range);
+    const start = parseInt(m[1]), end = m[2] ? parseInt(m[2]) : media.length - 1;
+    return route.fulfill({ status: 206, contentType: "video/webm", headers: { "Content-Range": `bytes ${start}-${end}/${media.length}`, "Accept-Ranges": "bytes" }, body: media.subarray(start, end + 1) });
+  }
+  return route.fulfill({ contentType: "video/webm", headers: { "Accept-Ranges": "bytes" }, body: media });
+});
+// tabCapture requires an extension invocation (action click), which a
+// headless harness cannot perform. Stub it with a canvas stream so the
+// freeze-frame logic is exercised end to end; the real API path is
+// covered by manual verification in branded Chrome.
+await ctx.addInitScript(() => {
+  if (typeof chrome !== "undefined" && chrome.tabCapture) {
+    chrome.tabCapture.getMediaStreamId = async () => "fake-stream-id";
+    const c = document.createElement("canvas");
+    c.width = 1280; c.height = 720;
+    const g = c.getContext("2d");
+    setInterval(() => {
+      g.fillStyle = "#246"; g.fillRect(0, 0, 1280, 720);
+      g.fillStyle = "#c8ff00"; g.fillRect((Date.now() / 10) % 1280, 0, 40, 720);
+    }, 50);
+    navigator.mediaDevices.getUserMedia = async () => c.captureStream(30);
+  }
+});
+await ctx.route("**://www.youtube.com/oembed**", route =>
+  route.fulfill({ contentType: "application/json", body: JSON.stringify({ title: "Mock MV" }) }));
+
+let sw = ctx.serviceWorkers()[0];
+if (!sw) sw = await ctx.waitForEvent("serviceworker", { timeout: 15000 });
+const extId = new URL(sw.url()).host;
+console.log("extension id:", extId, "| version:", manifest.version);
+
+const page = await ctx.newPage();
+page.on("pageerror", e => console.log("  [pageerror]", String(e).slice(0, 160)));
+await page.goto(`chrome-extension://${extId}/console.html`);
+await page.waitForSelector(".deck", { timeout: 10000 });
+
+check("TAKE bar removed", await page.evaluate(() => !document.querySelector("#takeBar")));
+check("reload button present", await page.evaluate(() => !!document.querySelector("#reloadExtBtn")));
+// Update badge: repo version.txt says 9.9.9 -> header shows update notice
+await ctx.route("**://raw.githubusercontent.com/**/version.txt", route =>
+  route.fulfill({ contentType: "text/plain", body: "9.9.9" }));
+await page.reload();
+await page.waitForSelector(".deck", { timeout: 10000 });
+let badge = "";
+for (let i = 0; i < 20; i++) {
+  badge = await page.evaluate(() => document.querySelector("#updStatus").textContent);
+  if (badge.includes("9.9.9")) break;
+  await sleep(300);
+}
+check("update badge shows newer version", badge.includes("9.9.9"), badge);
+const blendCount = await page.evaluate(() => document.querySelectorAll("[data-blend]").length);
+check("blend selects in mixer", blendCount >= 1, `${blendCount} selects`);
+
+// LOAD a mock video into deck 1
+await page.fill('.deck input[type="text"]', "dQw4w9WgXcQ");
+await page.click(".deck .loadbtn");
+await page.waitForFunction(() => decks[0].player.playerState === 1, null, { timeout: 15000 });
+check("deck loads and plays (mock)", true);
+const outPageEarly = ctx.pages().find(p => p.url().includes("output.html"));
+await outPageEarly.waitForFunction(() => typeof decks !== "undefined" && decks[0] && decks[0].sync && decks[0].sync.id, null, { timeout: 15000 });
+await page.waitForFunction(() => decks[0].player.domBridge === true, null, { timeout: 15000 });
+check("DOM bridge connected", true);
+
+const frame = page.frames().find(f => f.url().includes("youtube-nocookie.com/embed"));
+check("embed frame found", !!frame);
+const mockCt = () => frame.evaluate(() => document.querySelector("video").currentTime);
+
+// +1s skip: mock clock jumps and monitor freeze canvas shows during seek
+const before = await mockCt();
+await page.click('.deck [data-n="1000"]');
+let sawFreeze = false;
+for (let i = 0; i < 20; i++) {
+  const disp = await page.evaluate(() => decks[0].monCanvas.style.display);
+  if (disp === "block") { sawFreeze = true; break; }
+  await sleep(50);
+}
+check("monitor freeze-frame shown during seek", sawFreeze);
+await sleep(600);
+const after = await mockCt();
+check("+1s skip landed", after - before > 0.7 && after - before < 2.2, `delta=${(after - before).toFixed(2)}s`);
+let freezeHidden = false;
+for (let i = 0; i < 20; i++) {
+  if (await page.evaluate(() => decks[0].monCanvas.style.display !== "block")) { freezeHidden = true; break; }
+  await sleep(100);
+}
+check("monitor freeze-frame hidden after landing", freezeHidden);
+
+// Pause / play through the unified toggle button
+check("toggle shows pause icon while playing", await page.evaluate(() => decks[0].toggleBtn.textContent === "⏸"));
+await page.click('.deck [data-act="toggle"]');
+await sleep(400);
+check("pause reaches player", await frame.evaluate(() => document.querySelector("video").paused === true));
+check("toggle shows play icon while paused", await page.evaluate(() => decks[0].toggleBtn.textContent === "▶"));
+await page.click('.deck [data-act="toggle"]');
+await sleep(400);
+check("play reaches player", await frame.evaluate(() => document.querySelector("video").paused === false));
+// Audio owner is the console monitor player now: sound must come back
+// after pause -> play there, and the output player stays muted.
+const audioState = await frame.evaluate(() => {
+  const v = document.querySelector("video");
+  return { muted: v.muted, volume: v.volume, apiMuted: window.__mock.muted, apiVolume: window.__mock.volume };
+});
+check("audio restored after pause->play (monitor)", audioState.muted === false && audioState.volume > 0.5, JSON.stringify(audioState));
+const outFrameEarly = outPageEarly.frames().find(f => f.url().includes("youtube-nocookie.com/embed"));
+check("output player stays muted", await outFrameEarly.evaluate(() => document.querySelector("video").muted === true));
+// Self-heal: simulate YouTube's muted-autoplay fallback re-muting the
+// monitor player; the engine must force the audio state back.
+await frame.evaluate(() => { document.querySelector("video").muted = true; });
+let healed = false;
+for (let i = 0; i < 30; i++) {
+  if (await frame.evaluate(() => document.querySelector("video").muted === false)) { healed = true; break; }
+  await sleep(100);
+}
+check("audio self-heal after external mute", healed);
+// Seek landing forces audio: mute during a +5s seek, sound must return
+await page.click('.deck [data-n="5000"]');
+await frame.evaluate(() => { document.querySelector("video").muted = true; });
+let seekHealed = false;
+for (let i = 0; i < 40; i++) {
+  if (await frame.evaluate(() => document.querySelector("video").muted === false)) { seekHealed = true; break; }
+  await sleep(100);
+}
+check("audio forced after seek landing", seekHealed);
+check("seek latency shown", await page.evaluate(() => decks[0].statusEl.textContent.includes("着地:") && decks[0].statusEl.textContent.includes("muted:no")));
+check("version badge shown", await page.evaluate(() => document.querySelector("#verBadge").textContent.startsWith("現在 v6.")));
+check("beat display removed", await page.evaluate(() => !document.querySelector(".beatdots") && !document.querySelector("#headBeat")));
+// Bridge frame snapshot arrives (press-moment freeze source)
+let snapOk = false;
+for (let i = 0; i < 40; i++) {
+  if (await page.evaluate(() => !!(decks[0]._snapImg && decks[0]._snapImg.naturalWidth > 0))) { snapOk = true; break; }
+  await sleep(150);
+}
+check("bridge snapshot received", snapOk, await page.evaluate(() => JSON.stringify({ dsKeys: decks[0].player.domState ? Object.keys(decks[0].player.domState) : null, snapData: decks[0].player.snapData ? decks[0].player.snapData.length : null })) + " probe:" + JSON.stringify(await frame.evaluate(() => {
+  const v = document.querySelector("video");
+  const c = document.createElement("canvas"); c.width = 320; c.height = 180;
+  try { c.getContext("2d").drawImage(v, 0, 0, 320, 180); return { vw: v.videoWidth, rs: v.readyState, len: c.toDataURL("image/jpeg", 0.7).length }; }
+  catch (e) { return { vw: v.videoWidth, rs: v.readyState, err: String(e) }; }
+})));
+// End of video restarts from the beginning
+await page.evaluate(() => seekTo(0, 59.3));
+let restarted = false;
+for (let i = 0; i < 60; i++) {
+  try {
+    const f = page.frames().find(fr => fr.url().includes("youtube-nocookie.com/embed"));
+    const st = await f.evaluate(() => { const v = document.querySelector("video"); return { ct: v.currentTime, paused: v.paused }; });
+    if (st.ct < 3 && !st.paused) { restarted = true; break; }
+  } catch (e) { /* frame navigating during restart: retry */ }
+  await sleep(150);
+}
+check("video restarts at end", restarted);
+
+// Seek bar click to ~50%
+const box = await page.evaluate(() => {
+  const r = decks[0].progEl.getBoundingClientRect();
+  return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+});
+await page.mouse.click(box.x, box.y);
+await sleep(700);
+const ct50 = await mockCt();
+check("seek bar click seeks to ~50%", ct50 > 25 && ct50 < 35, `ct=${ct50.toFixed(1)}`);
+
+// Blend mode via mixer select
+await page.selectOption('[data-blend="0"]', "difference");
+await sleep(200);
+check("blend mode applied", await page.evaluate(() => decks[0].fx.blend === "difference"));
+await page.selectOption('[data-blend="0"]', "chroma-green");
+await sleep(200);
+check("chroma filter on monitor", await page.evaluate(() =>
+  decks[0].iframe.style.filter.includes("ytvjChroma0")));
+
+// Output window: auto-opened at console init; slot plays, seek freeze shows
+const outPage = ctx.pages().find(p => p.url().includes("output.html"));
+check("output window auto-opened", !!outPage);
+await outPage.waitForFunction(() => typeof decks !== "undefined" && decks[0] && decks[0].sync && decks[0].sync.id, null, { timeout: 15000 });
+check("output window receives state", true);
+await outPage.waitForFunction(() => decks[0].player.domBridge === true, null, { timeout: 15000 });
+check("output DOM bridge connected", true);
+await page.click('.deck [data-n="5000"]');
+let sawOutFreeze = false;
+for (let i = 0; i < 24; i++) {
+  const disp = await outPage.evaluate(() => decks[0].canvas.style.display);
+  if (disp === "block") { sawOutFreeze = true; break; }
+  await sleep(50);
+}
+check("output freeze-frame shown during seek", sawOutFreeze);
+await sleep(800);
+check("output freeze-frame hidden after landing",
+  await outPage.evaluate(() => decks[0].canvas.style.display !== "block"));
+await outPage.screenshot({ path: path.join(here, "output.png") });
+await page.screenshot({ path: path.join(here, "console.png") });
+
+// Single-instance: opening a second console must close the first
+{
+  const extId2 = new URL(page.url()).hostname;
+  const page2 = await ctx.newPage();
+  await page2.goto(`chrome-extension://${extId2}/console.html`);
+  await sleep(1500);
+  const consoles = ctx.pages().filter(p => p.url().includes("console.html") && !p.isClosed());
+  check("duplicate console tab closed", consoles.length === 1, `count=${consoles.length}`);
+}
+
+// Auto-update: serve a newer version -> console detects it and reloads
+// the extension. Note: chrome.runtime.reload() drops extensions loaded
+// via --load-extension in test builds (branded Chrome reloads unpacked
+// extensions normally), so here we assert the reload trigger itself,
+// and verify the reopen logic separately across a browser restart.
+serveVersion = "9.9.9";
+let reloadTriggered = false;
+for (let i = 0; i < 40; i++) {
+  if (page.isClosed()) { reloadTriggered = true; break; }
+  await sleep(500);
+}
+serveVersion = manifest.version;
+check("auto-update detects version and reloads", reloadTriggered);
+await ctx.close();
+
+// Reopen logic: with the reopen flag set, a service-worker restart
+// (browser relaunch on the same profile) must reopen the console.
+import os from "os";
+const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), "ytvj-profile-"));
+const launchOpts = {
+  channel: "chromium",
+  args: [`--load-extension=${extPath}`, `--disable-extensions-except=${extPath}`]
+};
+const ctx2 = await chromium.launchPersistentContext(profileDir, launchOpts);
+let sw2 = ctx2.serviceWorkers()[0] || await ctx2.waitForEvent("serviceworker", { timeout: 15000 });
+await sw2.evaluate(async () => { await chrome.storage.local.set({ reopenConsole: true }); });
+await ctx2.close();
+const ctx3 = await chromium.launchPersistentContext(profileDir, launchOpts);
+let reopened = null;
+for (let i = 0; i < 30; i++) {
+  reopened = ctx3.pages().find(p => p.url().includes("console.html"));
+  if (reopened) break;
+  await sleep(500);
+}
+check("console reopens after SW restart with flag", !!reopened);
+await ctx3.close();
+
+console.log(`\n${pass} passed, ${fail} failed`);
+updServer.close();
+process.exit(fail ? 1 : 0);
