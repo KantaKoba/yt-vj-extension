@@ -21,23 +21,26 @@
     <button id="tapBtn">TAP</button>
   </div>
   <span id="verBadge" title="拡張のバージョン"></span>
-  <div class="lipsync-box" title="LipSyncブリッジ接続状態と遅延校正">
-    <span id="lsDot" class="lsDot off"></span>
-    <label>LIPSYNC校正</label>
-    <input id="lsCalib" type="range" min="-500" max="500" step="10" value="0">
-    <span id="lsCalibVal">0ms</span>
-  </div>
+  <span id="lsDot" class="lsDot off" title="LipSyncブリッジ接続状態"></span>
   <div class="head-btns">
     <button id="openOutputBtn">出力ウィンドウを開く</button>
     <button id="previewBtn" class="active">プレビュー ON</button>
-    <button id="reloadOutBtn" title="出力側の映像を読み込み直す">出力リロード</button>
+    <button id="reloadOutBtn" class="hold" title="長押しで出力側の映像を読み込み直す">出力リロード</button>
     <button id="keyHelpBtn">キー一覧</button>
     <button id="blackoutBtn">BLACKOUT</button>
-    <button id="fallbackBtn">FALLBACK</button>
-    <button id="labelBtn">ラベル</button>
-    <button id="cropBtn" class="active">UIクロップ</button>
+    <button id="labelBtn" class="active" title="プレビューにデッキ名を表示（出力には出ません）">ラベル</button>
     <button id="historyBtn">履歴</button>
-    <button id="reloadExtBtn" title="拡張を再読み込みする（更新スクリプト実行後）">拡張を再読込</button>
+    <button id="reloadExtBtn" class="hold" title="長押しで拡張を再読み込みする（更新スクリプト実行後）">拡張を再読込</button>
+    <details id="advMenu"><summary>詳細</summary>
+      <div class="advPanel">
+        <div class="lipsync-box" title="LipSyncの遅延校正">
+          <label>LIPSYNC校正</label>
+          <input id="lsCalib" type="range" min="-500" max="500" step="10" value="0">
+          <span id="lsCalibVal">0ms</span>
+        </div>
+        <div><button id="cropBtn" class="active" title="YouTubeの上下のUIを隠す">UIクロップ</button></div>
+      </div>
+    </details>
     <span id="updStatus"></span>
   </div>
 </header>
@@ -58,7 +61,7 @@
     <p class="hint">OBSには「出力ウィンドウ」を映してね（全画面ボタンで全画面にするとキャプチャしやすい）。音はこのコンソールのモニタープレイヤーから出るよ。音はデッキ選択と独立で、音量とミュートボタンで決まるよ。</p>
   </section>
   <aside id="historyDrawer">
-    <div class="hist-head"><span>ロード履歴</span><button id="histClear">全削除</button><button id="histClose">×</button></div>
+    <div class="hist-head"><span>ロード履歴</span><button id="histClear" title="ピン留め以外を削除">全削除</button><button id="histClose">×</button></div>
     <div id="historyList"></div>
   </aside>
 </main>
@@ -67,9 +70,10 @@
     <h3>キーボードショートカット</h3>
     <table>
       <tr><td>1〜4</td><td>デッキ選択（拡大）</td></tr>
-      <tr><td>Space</td><td>出力中デッキ 再生/停止</td></tr>
+      <tr><td>Space</td><td>対象デッキ（KEY表示）再生/停止</td></tr>
       <tr><td>S / F / V</td><td>SYNC切替 / TAP SYNC（位相） / TAP BPM（BPM測定）</td></tr>
-      <tr><td>← →</td><td>±100ms ナッジ（Shift+で±10ms）</td></tr>
+      <tr><td>← →</td><td>±1秒スキップ（Shift+で±100ms、Alt+で±5秒）</td></tr>
+      <tr><td>Z / X</td><td>クロスフェーダー 左 / 右</td></tr>
       <tr><td>G</td><td>小節頭へ</td></tr>
       <tr><td>L</td><td>Loop 4→8→16拍→OFF</td></tr>
       <tr><td>B</td><td>ブラックアウト</td></tr>

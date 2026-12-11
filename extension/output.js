@@ -17,104 +17,16 @@ let activeDeck = 0;
   } catch (e) {}
 })();
 
-// Freeze-frame snapshot: on pause, paint the slot's last frame onto a
-// canvas, then let the engine pause natively underneath it. The canvas
-// hides YouTube's center play button and is pixel-still (no 0.25x creep,
-// no keeper seeks, no shimmer). The self-capture stream stays warm while
-// any deck is loaded, so a snapshot is a single drawImage (~1 frame)
-// instead of a fresh capture setup (~300ms).
-const snapVideo = document.createElement("video");
-snapVideo.muted = true; snapVideo.playsInline = true;
-let snapStream = null, snapStarting = null;
-async function ensureSnapStream() {
-  if (snapStream) return true;
-  if (snapStarting) return snapStarting;
-  snapStarting = (async () => {
-    try {
-      const tab = await chrome.tabs.getCurrent();
-      const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id });
-      snapStream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { mandatory: { chromeMediaSource: "tab", chromeMediaSourceId: streamId, maxWidth: 2560, maxHeight: 1440, maxFrameRate: 60 } } });
-      snapVideo.srcObject = snapStream;
-      await snapVideo.play();
-      return true;
-    } catch (e) { snapStream = null; return false; }
-    finally { snapStarting = null; }
-  })();
-  return snapStarting;
-}
-function stopSnapStream() {
-  if (snapStream) { snapStream.getTracks().forEach(t => t.stop()); snapStream = null; snapVideo.srcObject = null; }
-  decks.forEach(d => { d._lastFrameAt = 0; });
-}
-// The tab-capture stream is only the fallback freeze source now: bridge
-// snapshots cover every deck that has one. Capturing this 1440p tab at
-// up to 60fps costs GPU/CPU the players need, so it runs only while a
-// loaded deck has no bridge frame yet (e.g. the first seconds after load).
-function needsTabCapture() { return decks.some(d => d.sync && d.sync.id && !d._snapImg); }
-async function snapshot(d) {
-  const gen = (d._snapGen = (d._snapGen || 0) + 1);
-  try {
-    if (!await ensureSnapStream()) return;
-    // Wait for the next captured frame so the still is current.
-    await new Promise(r => {
-      if (snapVideo.requestVideoFrameCallback) snapVideo.requestVideoFrameCallback(() => r());
-      else setTimeout(r, 40);
-      setTimeout(r, 120);
-    });
-    if (gen !== d._snapGen) return; // a newer snapshot superseded this one
-    const r = d.slot.getBoundingClientRect();
-    if (!r.width || !snapVideo.videoWidth) return;
-    const sx = snapVideo.videoWidth / innerWidth, sy = snapVideo.videoHeight / innerHeight;
-    const c = d.canvas;
-    c.width = Math.max(2, Math.round(r.width));
-    c.height = Math.max(2, Math.round(r.height));
-    c.getContext("2d").drawImage(snapVideo, r.left * sx, r.top * sy, r.width * sx, r.height * sy, 0, 0, c.width, c.height);
-    c.style.display = "block";
-  } catch (e) { /* snapshot failed: native pause still stops the video */ }
-}
-
-// Rolling last-good frame per deck, refreshed while the deck plays
-// cleanly. Seek freezes display this instantly (no async capture in the
-// critical path, so the buffering-dimmed frame never reaches the screen).
-function captureLastFrame(d) {
-  if (!snapStream || !snapVideo.videoWidth) return;
-  const r = d.slot.getBoundingClientRect();
-  if (!r.width) return;
-  if (!d.lastCanvas) d.lastCanvas = document.createElement("canvas");
-  const sx = snapVideo.videoWidth / innerWidth, sy = snapVideo.videoHeight / innerHeight;
-  const c = d.lastCanvas;
-  c.width = Math.max(2, Math.round(r.width));
-  c.height = Math.max(2, Math.round(r.height));
-  c.getContext("2d").drawImage(snapVideo, r.left * sx, r.top * sy, r.width * sx, r.height * sy, 0, 0, c.width, c.height);
-  d._lastFrameAt = Date.now();
-}
+// Freeze frame: on seek and pause, the slot shows the bridge's
+// press-moment frame (ImageBitmap) on a canvas, so YouTube's buffering
+// frame and center play button never reach the screen. There is no
+// capture fallback: tabCapture cannot target extension pages.
 function drawSnapToCanvas(d) {
   if (!d._snapImg) return false;
   ytvjDrawSnap(d.canvas, d._snapImg);
   d.canvas.style.display = "block";
   return true;
 }
-function showLastFrame(d) {
-  // Prefer the bridge's press-moment frame; fall back to the rolling
-  // tabCapture frame, then to an async snapshot.
-  if (drawSnapToCanvas(d)) return;
-  if (!d.lastCanvas || !d._lastFrameAt) { snapshot(d); return; }
-  const c = d.canvas;
-  c.width = d.lastCanvas.width;
-  c.height = d.lastCanvas.height;
-  c.getContext("2d").drawImage(d.lastCanvas, 0, 0);
-  c.style.display = "block";
-}
-setInterval(() => {
-  if (!needsTabCapture()) { stopSnapStream(); return; }
-  ensureSnapStream();
-  decks.forEach(d => {
-    if (!d.sync || !d.sync.id || d.sync.paused || d._seekFreeze || d._snapImg) return;
-    const ds = d.player.domState;
-    if (ds && (ds.seeking || ds.readyState < 3)) return; // only capture clean frames
-    captureLastFrame(d);
-  });
-}, 200);
 
 function makeSlot(i) {
   const slot = document.createElement("div");
@@ -137,7 +49,7 @@ function makeSlot(i) {
       d._snapImg = ytvjSnapReplace(d._snapImg, img);
       if (d._seekFreeze || (d.sync && d.sync.paused)) drawSnapToCanvas(d);
     }),
-    onPauseStart: () => { d._seekFreeze = false; if (!drawSnapToCanvas(d)) snapshot(d); },
+    onPauseStart: () => { d._seekFreeze = false; drawSnapToCanvas(d); },
     onPlayStart: () => { d._seekFreeze = false; d.canvas.style.display = "none"; },
     // Seek freeze: cover YouTube's seek buffering (black frame + spinner)
     // with the press-moment frame from the bridge, shown synchronously
@@ -145,7 +57,7 @@ function makeSlot(i) {
     onSeekStart: () => {
       if (d.sync && d.sync.paused) return;
       d._seekFreeze = true;
-      showLastFrame(d);
+      drawSnapToCanvas(d);
       clearTimeout(d._seekFreezeTimer);
       // Safety release only; normal release is seek landing.
       d._seekFreezeTimer = setTimeout(() => { if (d._seekFreeze && !(d.sync && d.sync.paused)) { d._seekFreeze = false; d.canvas.style.display = "none"; } }, 6000);
@@ -174,22 +86,17 @@ function applyFx(d) {
   ytvjUpdateChromaFilter(fx, d.i);
 }
 function applyMix(mixState) {
-  const visible = [];
   decks.forEach((d, j) => {
     const eff = ytvjEffOpacity(mixState, j);
     d.slot.style.opacity = eff;
     d.slot.style.visibility = eff < 0.01 ? "hidden" : "visible";
     d.slot.style.zIndex = j + 1;
-    if (eff > 0.02) visible.push("D" + (j + 1));
   });
-  $("#stageLabel").textContent = "[ " + (visible.join("+") || "—") + " ]";
 }
 
 function applyState(s) {
   $("#stageBlackout").style.opacity = s.blackout ? "1" : "0";
-  $("#stageFallback").style.display = s.fallback ? "grid" : "none";
   $("#stage").classList.toggle("crop", !!s.crop);
-  $("#stageLabel").style.display = s.showLabel ? "block" : "none";
   (s.decks || []).forEach((sd, i) => {
     try {
       const d = ensureDeck(i);
@@ -204,7 +111,6 @@ function applyState(s) {
           d._snapImg = ytvjSnapReplace(d._snapImg, null);
           d.engine.load(d.sync.id, ytvjExpected(d.sync, Date.now()));
         }
-        if (needsTabCapture()) ensureSnapStream(); // fallback freeze source until a bridge frame arrives
         if (d.sync.ccOn !== d.ccOn) { d.ccOn = d.sync.ccOn; d.engine.applyCc(); }
         applyFx(d);
         d.engine.syncNow();
@@ -217,14 +123,12 @@ function applyState(s) {
     } catch (e) { /* one deck's error must never black out the whole output */ }
   });
   if (typeof s.activeDeck === "number") activeDeck = s.activeDeck;
-  if (!needsTabCapture()) stopSnapStream();
   applyMix(s.mix || { ch: decks.map((_, j) => (j === activeDeck ? 1 : 0)), assign: decks.map(() => "T"), xf: 0.5 });
 }
 
 bc.onmessage = e => {
   const m = e.data || {};
   if (m.t === "hello") { bc.postMessage({ t: "ready" }); return; }
-  if (m.t === "gesture") { if (needsTabCapture()) ensureSnapStream(); return; }
   if (m.t === "state") applyState(m);
   if (m.t === "reloadAll") decks.forEach(d => { if (d.sync && d.sync.id) d.engine.reload(); });
   if (m.t === "reloadDeck" && decks[m.deck]) decks[m.deck].engine.reload();
@@ -244,6 +148,14 @@ $("#fsBtn").onclick = () => {
   });
 };
 $("#stage").addEventListener("dblclick", () => $("#fsBtn").click());
+// The button must not appear in the OBS capture: hide it while the
+// window is full screen. That is window-level full screen (not the
+// Fullscreen API), so CSS :fullscreen does not apply; ask the window.
+function updateFsBtn() {
+  chrome.windows.getCurrent(w => { $("#fsBtn").style.display = w && w.state === "fullscreen" ? "none" : ""; });
+}
+window.addEventListener("resize", updateFsBtn);
+updateFsBtn();
 // Any click in this window is a user gesture: re-apply audio so Chrome's
 // autoplay-with-sound policy lets the output sound through.
 document.addEventListener("pointerdown", () => decks.forEach(d => { if (d.sync && d.sync.id) d.engine.syncNow(); }));

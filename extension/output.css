@@ -7,10 +7,6 @@ html,body{margin:0;height:100%;background:#000}
 #stage.crop .slot iframe,#stage.crop .slot video{height:calc(100% + 140px);margin-top:-70px}
 #stageShield{position:absolute;inset:0;z-index:4;background:transparent}
 #stageBlackout{position:absolute;inset:0;background:#000;opacity:0;pointer-events:none;transition:opacity .5s;z-index:6}
-#stageFallback{position:absolute;inset:0;background:#000;color:#ccc;display:none;place-items:center;font-size:32px;letter-spacing:.3em;z-index:7;font-family:system-ui,sans-serif}
-#stageLabel{position:absolute;left:14px;bottom:12px;background:rgba(0,0,0,.75);color:#c8ff00;border:1px solid #c8ff00;padding:3px 12px;border-radius:6px;font-weight:800;font-family:ui-monospace,monospace;z-index:8}
 #waitMsg{position:absolute;inset:0;display:grid;place-items:center;text-align:center;color:#888;font-family:system-ui,sans-serif;font-size:18px;z-index:3}
-#capturePrompt{position:absolute;right:12px;bottom:12px;z-index:9;display:none}
-#capturePrompt button{background:#c8ff00;color:#000;border:0;border-radius:6px;padding:10px 14px;font-weight:800;cursor:pointer}
 #fsBtn{position:absolute;top:12px;right:12px;z-index:9;background:rgba(0,0,0,.6);color:#c8ff00;border:1px solid #c8ff00;border-radius:6px;padding:8px 14px;font-weight:800;cursor:pointer;opacity:.35}
 #fsBtn:hover{opacity:1}

@@ -50,23 +50,8 @@ await ctx.route("**://www.youtube-nocookie.com/mock-media.webm", route => {
   }
   return route.fulfill({ contentType: "video/webm", headers: { "Accept-Ranges": "bytes" }, body: media });
 });
-// tabCapture requires an extension invocation (action click), which a
-// headless harness cannot perform. Stub it with a canvas stream so the
-// freeze-frame logic is exercised end to end; the real API path is
-// covered by manual verification in branded Chrome.
-await ctx.addInitScript(() => {
-  if (typeof chrome !== "undefined" && chrome.tabCapture) {
-    chrome.tabCapture.getMediaStreamId = async () => "fake-stream-id";
-    const c = document.createElement("canvas");
-    c.width = 1280; c.height = 720;
-    const g = c.getContext("2d");
-    setInterval(() => {
-      g.fillStyle = "#246"; g.fillRect(0, 0, 1280, 720);
-      g.fillStyle = "#c8ff00"; g.fillRect((Date.now() / 10) % 1280, 0, 40, 720);
-    }, 50);
-    navigator.mediaDevices.getUserMedia = async () => c.captureStream(30);
-  }
-});
+// History thumbnails: never reach the network from tests.
+await ctx.route("**://i.ytimg.com/**", route => route.fulfill({ contentType: "image/png", body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64") }));
 await ctx.route("**://www.youtube.com/oembed**", route =>
   route.fulfill({ contentType: "application/json", body: JSON.stringify({ title: "Mock MV" }) }));
 
@@ -222,16 +207,12 @@ check("bridge snapshot received", snapOk, await page.evaluate(() => JSON.stringi
   try { c.getContext("2d").drawImage(v, 0, 0, 320, 180); return { vw: v.videoWidth, rs: v.readyState, len: c.toDataURL("image/jpeg", 0.7).length }; }
   catch (e) { return { vw: v.videoWidth, rs: v.readyState, err: String(e) }; }
 })));
-// With bridge frames covering every loaded deck, the tab-capture
-// fallback stream must be stopped in both windows (it costs GPU/CPU).
-let consoleCapOff = false, outputCapOff = false;
-for (let i = 0; i < 30 && !(consoleCapOff && outputCapOff); i++) {
-  consoleCapOff = await page.evaluate(() => !!decks[0]._snapImg && !monSnapStream);
-  outputCapOff = await outPageEarly.evaluate(() => !!decks[0]._snapImg && !snapStream);
-  if (!(consoleCapOff && outputCapOff)) await sleep(200);
-}
-check("tab capture stopped once bridge frames exist (console)", consoleCapOff);
-check("tab capture stopped once bridge frames exist (output)", outputCapOff);
+// Phase 2.5 removals: no tab capture (it cannot target extension
+// pages) and no youtube.com watch-page script (content.js).
+check("no tabCapture permission or capture path", !manifest.permissions.includes("tabCapture") &&
+  await page.evaluate(() => typeof monSnapStream === "undefined" && typeof ensureMonSnapStream === "undefined") &&
+  await outPageEarly.evaluate(() => typeof snapStream === "undefined" && typeof ensureSnapStream === "undefined"));
+check("no watch-page content script", !manifest.content_scripts.some(c => c.js.includes("content.js")) && !fs.existsSync(path.join(extPath, "content.js")));
 // End of video restarts from the beginning
 await page.evaluate(() => seekTo(0, 59.3));
 let restarted = false;
@@ -286,6 +267,73 @@ check("output freeze-frame hidden after landing",
   await outPage.evaluate(() => decks[0].canvas.style.display !== "block"));
 await outPage.screenshot({ path: path.join(here, "output.png") });
 await page.screenshot({ path: path.join(here, "console.png") });
+
+// ---- Phase 2.5 ----
+// FALLBACK removed; deck label only on the preview, never the output.
+check("FALLBACK removed", await page.evaluate(() => !document.querySelector("#fallbackBtn")) && await outPage.evaluate(() => !document.querySelector("#stageFallback")));
+check("output has no deck label", await outPage.evaluate(() => !document.querySelector("#stageLabel")));
+await page.click("#labelBtn");
+check("label button shows its state", await page.evaluate(() => !document.querySelector("#labelBtn").classList.contains("active") && showLabel === false));
+await page.click("#labelBtn");
+// Collapsibles: FX + captions, diagnostics/recovery, header details.
+check("FX and captions folded", await page.evaluate(() => {
+  const el = decks[0].el;
+  return ["[data-hue]", "[data-sat]", "[data-zoom]", '[data-fx="invert"]', '[data-act="cc"]'].every(s => el.querySelector(s).closest("details"));
+}));
+check("diagnostics folded", await page.evaluate(() => !!decks[0].statusEl.closest("details") && !!decks[0].el.querySelector('[data-act="reloadmon"]').closest("details")));
+check("LIPSYNC calibration and UI crop in details", await page.evaluate(() => !!document.querySelector("#lsCalib").closest("#advMenu") && !!document.querySelector("#cropBtn").closest("#advMenu")));
+// Key help matches the code.
+check("key help lists arrows and Z/X", await page.evaluate(() => { const t = document.querySelector("#keyHelp").textContent; return t.includes("±1秒") && t.includes("Z / X"); }));
+// Keyboard target mark follows 1-4.
+check("keyboard target marked", await page.evaluate(() => decks[0].el.classList.contains("kbd-target")));
+await page.keyboard.press("2");
+check("keyboard target follows 1-4", await page.evaluate(() => decks[1].el.classList.contains("kbd-target") && !decks[0].el.classList.contains("kbd-target")));
+await page.keyboard.press("1"); await page.keyboard.press("1");
+// Per-video BPM memory: a typed BPM is saved and restored on LOAD.
+await page.fill(".deck input[type=number]", "150");
+await sleep(200);
+check("source BPM saved per video", await page.evaluate(async () => (await chrome.storage.local.get("v_dQw4w9WgXcQ")).v_dQw4w9WgXcQ.sourceBpm === 150));
+// Another video on deck 1: its first bridge frame arrives at once (not
+// up to 2s later), and the BPM of the first video comes back on reload.
+const loadAt = Date.now();
+await page.fill('.deck input[type="text"]', "aaaaaaaaaaa");
+await page.click(".deck .loadbtn");
+await page.waitForFunction(() => decks[0].id === "aaaaaaaaaaa" && !decks[0]._snapImg, null, { timeout: 5000 }).catch(() => {});
+let freshSnapMs = null;
+for (let i = 0; i < 40; i++) { if (await page.evaluate(() => !!decks[0]._snapImg && decks[0].id === "aaaaaaaaaaa")) { freshSnapMs = Date.now() - loadAt; break; } await sleep(50); }
+check("fresh snapshot soon after loading another video", freshSnapMs != null && freshSnapMs < 1600, `${freshSnapMs}ms`);
+await page.fill(".deck input[type=number]", "120");
+await page.fill('.deck input[type="text"]', "dQw4w9WgXcQ");
+await page.click(".deck .loadbtn");
+await page.waitForFunction(() => decks[0].id === "dQw4w9WgXcQ", null, { timeout: 5000 });
+await sleep(300);
+check("source BPM restored on LOAD", await page.evaluate(() => decks[0].sourceBpm === 150 && decks[0].srcInput.value === "150"));
+// History: thumbnails, pin to top, clear keeps pins.
+await page.click("#historyBtn");
+check("history shows thumbnails", await page.evaluate(() => [...document.querySelectorAll("#historyList .thumb")].some(im => im.src.includes("i.ytimg.com/vi/dQw4w9WgXcQ/"))));
+await page.evaluate(() => { const items = [...document.querySelectorAll("#historyList .hist-item")]; items[items.length - 1].querySelector("[data-pin]").click(); });
+const pinnedId = await page.evaluate(() => history[0].pinned ? history[0].id : null);
+check("pinned entry moves to top", !!pinnedId);
+await page.click("#histClear");
+check("clear keeps pinned entries", await page.evaluate(async id => history.length === 1 && history[0].id === id && (await chrome.storage.local.get("ytjHistory")).ytjHistory.length === 1, pinnedId));
+await page.click("#histClose");
+// Long-press guard: a click does not eject; holding does.
+const ejectBtn = page.locator('.deck [data-act="eject"]').first();
+await ejectBtn.click();
+await sleep(300);
+check("eject ignores a short click", await page.evaluate(() => decks[0].id === "dQw4w9WgXcQ"));
+// Preview anomaly mark: with the output window gone, a visible deck is
+// flagged (the preview is rebuilt from the console monitors).
+await outPage.close();
+let mark = null;
+for (let i = 0; i < 30; i++) { mark = await page.evaluate(() => decks[0]._pvMark); if (mark) break; await sleep(200); }
+check("preview flags a missing output player", mark === "出力停止", String(mark));
+await ejectBtn.hover();
+await page.mouse.down();
+await sleep(800);
+await page.mouse.up();
+await sleep(200);
+check("eject fires on long press", await page.evaluate(() => decks[0].id === null));
 
 // Single-instance: opening a second console must close the first
 {

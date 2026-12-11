@@ -1,18 +1,14 @@
 // Shared helpers for YT-VJ console + output windows.
+// Sigma-delta rate modulator: YouTube embeds snap playbackRate to fixed
+// steps, so average the ideal rate by alternating the two neighbouring
+// steps. Rate changes are smooth (no seek, no stutter); seeks are only
+// used for large drift.
 const YTVJ_RATES = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 function ytvjNeighbors(ideal) {
   const r = Math.min(2, Math.max(0.25, ideal));
   let lo = YTVJ_RATES[0], hi = YTVJ_RATES[YTVJ_RATES.length - 1];
   for (const v of YTVJ_RATES) { if (v <= r) lo = v; if (v >= r) { hi = v; break; } }
   return { lo, hi };
-}
-// Sigma-delta rate modulator: YouTube embeds snap playbackRate to fixed
-// steps, so average the ideal rate by alternating the two neighbouring
-// steps. Rate changes are smooth (no seek, no stutter); seeks are only
-// used for large drift.
-function ytvjSnapRate(rate) {
-  const { lo, hi } = ytvjNeighbors(rate);
-  return Math.abs(rate - lo) < Math.abs(rate - hi) ? lo : hi;
 }
 function ytvjCaptionsOff(cmd) {
   cmd("setOption", ["captions", "track", {}]);
@@ -63,10 +59,6 @@ function ytvjFxFilterFull(fx, deckIdx) {
 function ytvjUpdateChromaFilter(fx, deckIdx) {
   const el = document.querySelector(`#ytvjChroma${deckIdx} feColorMatrix`);
   if (el) el.setAttribute("values", ytvjChromaMatrix(fx));
-}
-function ytvjBeat(pos, bpm, phaseRef = 0) {
-  const beats = (pos - phaseRef) * bpm / 60;
-  return { idx: ((Math.floor(beats) % 4) + 4) % 4, bar: Math.floor(beats / 4) + 1 };
 }
 function ytvjFmt(s) { s = Math.max(0, Math.floor(s || 0)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); }
 function ytvjVid(url) { const m = String(url).match(/(?:v=|youtu\.be\/|embed\/|shorts\/)([\w-]{11})/); return m ? m[1] : String(url).trim(); }

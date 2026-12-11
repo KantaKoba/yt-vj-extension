@@ -114,3 +114,19 @@ input[type=range]{accent-color:var(--lime);width:76px}
 .blendSel:focus{outline:none;border-color:#c8ff00;box-shadow:0 0 4px rgba(200,255,0,.5)}
 .blendSel option{background:#0d0d14;color:#e8e8f0}
 .chromaRange{width:52px;accent-color:#c8ff00}
+
+/* Phase 2.5: collapsibles, long-press guard, keyboard target, history */
+details.more{margin:4px 0;border:1px solid var(--line);border-radius:6px;padding:2px 8px}
+details.more>summary,#advMenu>summary{cursor:pointer;font-size:12px;color:var(--muted);padding:4px 0;user-select:none}
+#advMenu{position:relative}
+#advMenu>summary{border:1px solid #4a4a58;border-radius:6px;padding:7px 10px;min-height:36px;display:flex;align-items:center;font-family:var(--dot);font-size:14px;color:var(--text);background:#1d1d22}
+#advMenu .advPanel{position:absolute;right:0;top:calc(100% + 6px);z-index:30;background:var(--panel);border:1px solid var(--lime);border-radius:8px;padding:10px;display:flex;flex-direction:column;gap:8px;min-width:260px}
+button.hold{position:relative;overflow:hidden}
+button.hold::after{content:"";position:absolute;left:0;bottom:0;height:3px;width:0;background:var(--red)}
+button.hold.holding::after{width:100%;transition:width .6s linear}
+.kbdMark{display:none;font-family:var(--mono);font-size:11px;font-weight:800;color:#000;background:var(--cyan);border-radius:4px;padding:1px 5px;vertical-align:middle}
+.deck.kbd-target .kbdMark{display:inline-block}
+.hist-item{display:flex;gap:8px;align-items:flex-start}
+.hist-item .thumb{width:96px;height:54px;object-fit:cover;border-radius:4px;background:#000;flex:0 0 96px}
+.hist-item .meta{flex:1;min-width:0}
+.hist-item.pinned{border-left:3px solid var(--lime);padding-left:6px}

@@ -71,6 +71,15 @@ for (const [k, pr] of Object.entries(probes)) {
 }
 result.console.tabCaptureRunning = await page.evaluate(() => typeof monSnapStream !== "undefined" && !!monSnapStream);
 if (out) result.output.tabCaptureRunning = await out.evaluate(() => typeof snapStream !== "undefined" && !!snapStream);
+// PROGRAM preview: anomaly marks (should be none in normal play) and
+// the frame rate the console receives from the visible deck.
+result.preview = await page.evaluate(async () => {
+  const d = decks[0], t0 = d._pvAt;
+  let n = 0, last = d._pvAt;
+  const end = Date.now() + 2000;
+  while (Date.now() < end) { await new Promise(r => setTimeout(r, 10)); if (d._pvAt !== last) { n++; last = d._pvAt; } }
+  return { marks: decks.map(x => x._pvMark || null), deck1FramesPerSec: t0 === undefined ? null : n / 2 };
+});
 
 const lat = [];
 for (let k = 0; k < SKIPS; k++) {

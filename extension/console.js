@@ -22,13 +22,15 @@ function maxEffDeck() {
   decks.forEach((d, i) => { const v = ytvjEffOpacity(mix, i); if (v > bv) { bv = v; best = i; } });
   return best;
 }
-let showLabel = true, blackout = false, fallback = false, crop = true;
+// showLabel: the deck label is drawn on the PROGRAM preview only, never
+// on the output (it would show in the OBS capture).
+let showLabel = true, blackout = false, crop = true;
 const bc = new BroadcastChannel("ytvj");
 const $ = s => document.querySelector(s);
 
 function sendState() {
   bc.postMessage({
-    t: "state", targetBpm, activeDeck, blackout, fallback, crop, showLabel, mix,
+    t: "state", targetBpm, activeDeck, blackout, crop, mix,
     decks: decks.map(d => ({
       sync: d.sync, sourceBpm: d.sourceBpm, phaseRef: d.phaseRef
     }))
@@ -44,7 +46,7 @@ bc.onmessage = e => {
   if (m.t === "ready") sendState();
   if (m.t === "pos" && decks[m.deck]) {
     const d = decks[m.deck];
-    d.outState = m.playerState;
+    d.outState = m.playerState; d._outAt = Date.now();
     if (m.duration > 0 && d.sync && !d.sync.duration) { d.sync.duration = m.duration; sendStateSoon(); }
     const dot = d.el.querySelector(".outDot");
     if (dot) {
@@ -55,6 +57,26 @@ bc.onmessage = e => {
   }
 };
 
+// Long-press guard for disruptive buttons (reloads, eject): fires only
+// after HOLD_MS of continuous press, so a stray click mid-set does
+// nothing. A bar fills while holding; no dialog interrupts the show.
+const HOLD_MS = 600;
+function holdToFire(btn, fn) {
+  let t = null;
+  const cancel = () => { clearTimeout(t); t = null; btn.classList.remove("holding"); };
+  btn.addEventListener("pointerdown", () => {
+    cancel();
+    btn.classList.add("holding");
+    t = setTimeout(() => { cancel(); fn(); }, HOLD_MS);
+  });
+  ["pointerup", "pointerleave", "pointercancel"].forEach(ev => btn.addEventListener(ev, cancel));
+}
+// Per-video memory (A4): source BPM and bar-head phase are saved when
+// measured and restored on LOAD, so a reused MV needs no re-tapping.
+function saveDeckPrefs(d) {
+  if (!d.id) return;
+  chrome.storage.local.set({ ["v_" + d.id]: { sourceBpm: d.sourceBpm, phaseRef: d.phaseRef, cues: d.cues } });
+}
 function makeDeck(i) {
   const d = {
     i, id: null, url: "", title: "", sourceBpm: 140, cues: {},
@@ -66,10 +88,10 @@ function makeDeck(i) {
   const el = document.createElement("div");
   el.className = "deck"; el.style.setProperty("--c", COLORS[i]);
   el.innerHTML = `
-    <h3>DECK ${i + 1} <span class="onair">ON AIR</span> <span class="outDot ng" title="出力状態"></span></h3>
+    <h3>DECK ${i + 1} <span class="onair">ON AIR</span> <span class="kbdMark" title="キー操作（Space・←→など）の対象">KEY</span> <span class="outDot ng" title="出力状態"></span></h3>
     <div class="monitor"><iframe allow="autoplay; encrypted-media" referrerpolicy="strict-origin-when-cross-origin" style="display:none"></iframe><canvas class="monFreeze" style="display:none"></canvas><div class="monshield"></div></div>
     <div class="title">未ロード</div>
-    <div class="row"><input type="text" placeholder="YouTube URL / ID"><button class="loadbtn">LOAD</button><button data-act="eject" title="デッキから映像を取り出す">⏏ 取出</button></div>
+    <div class="row"><input type="text" placeholder="YouTube URL / ID"><button class="loadbtn">LOAD</button><button data-act="eject" class="hold" title="長押しでデッキから映像を取り出す">⏏ 取出</button></div>
     <div class="row">BPM <input type="number" step="0.1" value="140">
       <button data-act="tapbpm" title="拍に合わせて連打するとBPMを測る">TAP BPM</button>
       Rate <span class="rate">-</span>
@@ -84,12 +106,17 @@ function makeDeck(i) {
       <button data-act="bar">小節頭へ</button></div>
     <div class="row">Loop <button data-loop="4">4拍</button><button data-loop="8">8拍</button><button data-loop="16">16拍</button><button data-loop="0">OFF</button></div>
     <div class="row"><div class="progress"><div class="progress-fill"></div></div><span class="time">0:00 / 0:00</span></div>
-    <div class="row">音量 <input type="range" data-vol min="0" max="100" value="100"><button data-act="mute">ミュート</button><button data-act="cc">字幕 OFF</button></div>
-    <div class="row">FX 色相 <input type="range" data-hue min="0" max="360" value="0"> 彩度 <input type="range" data-sat min="0" max="200" value="100"></div>
-    <div class="row"><button data-fx="invert">反転</button><button data-fx="mono">モノクロ</button><button data-fx="mirror">ミラー</button>
-      ズーム <input type="range" data-zoom min="100" max="200" value="100"><button data-fx="reset">FXリセット</button></div>
-    <div class="row"><button data-act="reloadmon" title="モニターのプレイヤーを読み込み直す">プレイヤー再読込</button></div>
-    <div class="row status" style="color:#9c9;font-size:12px"></div>`;
+    <div class="row">音量 <input type="range" data-vol min="0" max="100" value="100"><button data-act="mute">ミュート</button></div>
+    <details class="more"><summary>FX・字幕</summary>
+      <div class="row">FX 色相 <input type="range" data-hue min="0" max="360" value="0"> 彩度 <input type="range" data-sat min="0" max="200" value="100"></div>
+      <div class="row"><button data-fx="invert">反転</button><button data-fx="mono">モノクロ</button><button data-fx="mirror">ミラー</button>
+        ズーム <input type="range" data-zoom min="100" max="200" value="100"><button data-fx="reset">FXリセット</button></div>
+      <div class="row"><button data-act="cc">字幕 OFF</button></div>
+    </details>
+    <details class="more"><summary>診断・復旧</summary>
+      <div class="row"><button data-act="reloadmon" class="hold" title="長押しでモニターのプレイヤーを読み込み直す">プレイヤー再読込</button></div>
+      <div class="row status" style="color:#9c9;font-size:12px"></div>
+    </details>`;
   $("#decks").appendChild(el);
   d.el = el; d.titleEl = el.querySelector(".title"); d.urlInput = el.querySelector("input[type=text]");
   d.srcInput = el.querySelector("input[type=number]"); d.rateEl = el.querySelector(".rate"); d.statusEl = el.querySelector(".status");
@@ -139,7 +166,7 @@ function makeDeck(i) {
     // PROGRAM preview frame from the bridge (small, ~12fps): keep the
     // latest; the composite loop draws it with mixer state applied.
     onPvFrame: data => {
-      ytvjSnapSource(data, img => { d._pvImg = ytvjSnapReplace(d._pvImg, img); d._pvAt = Date.now(); });
+      ytvjSnapSource(data, img => { d._pvImg = ytvjSnapReplace(d._pvImg, img); d._pvAt = Date.now(); schedulePvDraw(); });
     },
     // Video ended: restart from the beginning.
     onEnded: () => { rebase(d, { currentTime: 0 }); sendState(); }
@@ -149,7 +176,7 @@ function makeDeck(i) {
 
   el.querySelector(".loadbtn").onclick = () => loadDeck(i, d.urlInput.value);
   d.urlInput.addEventListener("keydown", e => { if (e.key === "Enter") loadDeck(i, d.urlInput.value); });
-  d.srcInput.addEventListener("input", () => { d.sourceBpm = parseFloat(d.srcInput.value) || d.sourceBpm; applyDeck(i); });
+  d.srcInput.addEventListener("input", () => { d.sourceBpm = parseFloat(d.srcInput.value) || d.sourceBpm; applyDeck(i); saveDeckPrefs(d); });
   el.querySelector('[data-act="tapbpm"]').onclick = () => tapBpm(i);
   el.querySelector("[data-trim]").oninput = (e) => { d.trim = +e.target.value; el.querySelector(".trimVal").textContent = d.trim + "%"; applyDeck(i); sendStateSoon(); };
   el.querySelector('[data-act="trimreset"]').onclick = () => { d.trim = 100; el.querySelector("[data-trim]").value = 100; el.querySelector(".trimVal").textContent = "100%"; applyDeck(i); sendStateSoon(); };
@@ -168,9 +195,9 @@ function makeDeck(i) {
   el.querySelectorAll("[data-loop]").forEach(b => b.onclick = () => setLoop(i, parseInt(b.dataset.loop)));
   d.toggleBtn = el.querySelector('[data-act="toggle"]');
   d.toggleBtn.onpointerdown = () => playPause(i, d.sync.paused);
-  el.querySelector('[data-act="eject"]').onclick = () => ejectDeck(i);
+  holdToFire(el.querySelector('[data-act="eject"]'), () => ejectDeck(i));
   el.querySelector('[data-act="bar"]').onclick = () => barAlign(i);
-  el.querySelector('[data-act="reloadmon"]').onclick = () => { d.engine.reload(); bc.postMessage({ t: "reloadDeck", deck: i }); };
+  holdToFire(el.querySelector('[data-act="reloadmon"]'), () => { d.engine.reload(); bc.postMessage({ t: "reloadDeck", deck: i }); });
   d.progEl.onpointerdown = e => {
     const dur = posOf(d).duration; if (!dur) return;
     const r = d.progEl.getBoundingClientRect();
@@ -255,6 +282,7 @@ function tapBpm(i) {
       d.srcInput.value = bpm;
       b.textContent = "TAP " + bpm;
       applyDeck(i);
+      saveDeckPrefs(d);
       sendStateSoon();
     }
   } else b.textContent = "TAP…";
@@ -265,6 +293,7 @@ function tapSync(i) {
   // Manual phase sync: the tap moment becomes this deck's bar head.
   const d = decks[i];
   d.phaseRef = posOf(d).pos;
+  saveDeckPrefs(d);
   if (d.syncOn) alignMasterToDeck(d);
   const b = d.el.querySelector('[data-act="tapsync"]');
   b.classList.add("active"); setTimeout(() => b.classList.remove("active"), 200);
@@ -340,7 +369,11 @@ async function loadDeck(i, raw) {
   d.id = id; d.url = "https://www.youtube.com/watch?v=" + id;
   d.statusEl.textContent = "読み込み中…";
   const saved = await chrome.storage.local.get("v_" + id);
-  if (saved["v_" + id]) { d.sourceBpm = saved["v_" + id].sourceBpm || d.sourceBpm; d.cues = saved["v_" + id].cues || {}; d.srcInput.value = d.sourceBpm; }
+  const pref = saved["v_" + id];
+  // A new video starts with its own bar-head phase (0 until tapped).
+  d.phaseRef = pref && pref.phaseRef || 0;
+  d.cues = pref && pref.cues || {};
+  if (pref) { d.sourceBpm = pref.sourceBpm || d.sourceBpm; d.srcInput.value = d.sourceBpm; }
   d.sync = { id, currentTime: 0, baseTime: Date.now(), rate: effRate(d), paused: false, duration: 0, volume: d.volume, muted: d.muted, ccOn: d.ccOn, fx: d.fx, loop: null, loopStart: 0, loopEnd: 0 };
   d._freshLoad = true;
   // The previous video's frame must not cover this one's first seek.
@@ -348,6 +381,7 @@ async function loadDeck(i, raw) {
   d.iframe.style.display = "block";
   d.engine.load(id, 0);
   applyFx(i);
+  applyPreviewState();
   d.title = await fetchTitle(d.url);
   d.titleEl.textContent = d.title || d.url;
   pushHistory(d);
@@ -356,29 +390,39 @@ async function loadDeck(i, raw) {
   d.statusEl.textContent = "ロード完了";
   if (lsArmed()) { lsSend({ type: "prefetch", id }); if (i === lsTarget) lsSend({ type: "video", id }); }
 }
-function pushHistory(d) {
-  history = history.filter(h => h.id !== d.id);
-  history.unshift({ id: d.id, url: d.url, title: d.title || d.url, sourceBpm: d.sourceBpm, ts: Date.now() });
-  history = history.slice(0, 100);
+// History (A9): pinned entries stay on top and are never trimmed by the
+// 100-entry cap or by "clear"; each entry shows the video's thumbnail
+// (YouTube's public thumbnail URL, displayed only).
+function saveHistory() {
+  const pinned = history.filter(h => h.pinned), rest = history.filter(h => !h.pinned);
+  history = pinned.concat(rest.slice(0, Math.max(0, 100 - pinned.length)));
   chrome.storage.local.set({ ytjHistory: history });
   renderHistory();
+}
+function pushHistory(d) {
+  const prev = history.find(h => h.id === d.id);
+  history = history.filter(h => h.id !== d.id);
+  history.unshift({ id: d.id, url: d.url, title: d.title || d.url, sourceBpm: d.sourceBpm, ts: Date.now(), pinned: !!(prev && prev.pinned) });
+  saveHistory();
 }
 function renderHistory() {
   const box = $("#historyList"); box.innerHTML = "";
   if (!history.length) { box.innerHTML = "<p style='color:#b9b9c6'>まだ履歴がないよ。LOADするとここに溜まる。</p>"; return; }
   history.forEach(h => {
-    const div = document.createElement("div"); div.className = "hist-item";
-    div.innerHTML = `<div class="t"></div><div class="u"></div>
-      <div>${[0,1,2,3].map(i=>`<button data-deck="${i}">D${i+1}へ</button>`).join(" ")} <button data-del="1">削除</button></div>`;
+    const div = document.createElement("div"); div.className = "hist-item" + (h.pinned ? " pinned" : "");
+    div.innerHTML = `<img class="thumb" loading="lazy" alt=""><div class="meta"><div class="t"></div><div class="u"></div>
+      <div>${[0,1,2,3].map(i=>`<button data-deck="${i}">D${i+1}へ</button>`).join(" ")} <button data-pin="1" title="ピン留めすると上に固定され、全削除でも消えない">${h.pinned ? "ピン解除" : "ピン"}</button> <button data-del="1">削除</button></div></div>`;
+    div.querySelector(".thumb").src = "https://i.ytimg.com/vi/" + encodeURIComponent(h.id) + "/mqdefault.jpg";
     div.querySelector(".t").textContent = h.title;
     div.querySelector(".u").textContent = h.url;
+    div.querySelector("[data-pin]").onclick = () => { h.pinned = !h.pinned; history = history.filter(x => x.pinned).concat(history.filter(x => !x.pinned)); saveHistory(); };
     div.querySelectorAll("[data-deck]").forEach(b => b.onclick = () => {
       const i = parseInt(b.dataset.deck);
       while (decks.length <= i) addDeck();
       decks[i].urlInput.value = h.url; decks[i].sourceBpm = h.sourceBpm || decks[i].sourceBpm; decks[i].srcInput.value = decks[i].sourceBpm;
       loadDeck(i, h.url);
     });
-    div.querySelector("[data-del]").onclick = () => { history = history.filter(x => x.id !== h.id); chrome.storage.local.set({ ytjHistory: history }); renderHistory(); };
+    div.querySelector("[data-del]").onclick = () => { history = history.filter(x => x.id !== h.id); saveHistory(); };
     box.appendChild(div);
   });
 }
@@ -394,8 +438,13 @@ function applyDeckLayout() {
   grid.style.gridTemplateColumns = decks.map((_, j) => (j === selectedDeck ? "1.9fr" : "1fr")).join(" ");
 }
 window.addEventListener("resize", applyDeckLayout);
+// Keyboard target (A10): Space, arrows, S/F/V... act on activeDeck,
+// which follows the most visible deck or the last 1-4 key. Mark it.
+function markKbdTarget() { decks.forEach((d, j) => d.el.classList.toggle("kbd-target", j === activeDeck)); }
 function refreshMix() {
   activeDeck = maxEffDeck();
+  markKbdTarget();
+  applyPreviewState();
   decks.forEach((d, i) => {
     const eff = ytvjEffOpacity(mix, i);
     d.el.classList.toggle("onair-deck", eff > 0.02);
@@ -489,6 +538,7 @@ function ejectDeck(i) {
   d.timeEl.textContent = "0:00 / 0:00"; d._timeText = "0:00 / 0:00";
   d.cues = { 1: null, 2: null, 3: null, 4: null };
   d._snapImg = ytvjSnapReplace(d._snapImg, null);
+  applyPreviewState();
   sendState();
 }
 function barAlign(i) {
@@ -558,67 +608,19 @@ setInterval(() => {
 })();
 
 // ---- Monitor seek freeze-frame ----
-// The console captures its own tab (warm stream) and keeps a rolling
-// last-good frame per monitor. On seek, the frame covers the monitor
-// instantly so seek buffering (black frame) never shows on the Deck.
-const monSnapVideo = document.createElement("video");
-monSnapVideo.muted = true; monSnapVideo.playsInline = true;
-let monSnapStream = null, monSnapStarting = null;
-async function ensureMonSnapStream() {
-  if (monSnapStream) return true;
-  if (monSnapStarting) return monSnapStarting;
-  monSnapStarting = (async () => {
-    try {
-      const tab = await chrome.tabs.getCurrent();
-      const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id });
-      monSnapStream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { mandatory: { chromeMediaSource: "tab", chromeMediaSourceId: streamId, maxWidth: 2560, maxHeight: 1440, maxFrameRate: 30 } } });
-      monSnapVideo.srcObject = monSnapStream;
-      await monSnapVideo.play();
-      return true;
-    } catch (e) { monSnapStream = null; return false; }
-    finally { monSnapStarting = null; }
-  })();
-  return monSnapStarting;
-}
-function monCaptureFrame(d) {
-  if (!monSnapStream || !monSnapVideo.videoWidth || !d.monCanvas) return;
-  const r = d.iframe.getBoundingClientRect();
-  if (!r.width) return;
-  if (!d.monLast) d.monLast = document.createElement("canvas");
-  const sx = monSnapVideo.videoWidth / innerWidth, sy = monSnapVideo.videoHeight / innerHeight;
-  const c = d.monLast;
-  c.width = Math.max(2, Math.round(r.width));
-  c.height = Math.max(2, Math.round(r.height));
-  c.getContext("2d").drawImage(monSnapVideo, r.left * sx, r.top * sy, r.width * sx, r.height * sy, 0, 0, c.width, c.height);
-  d._monLastAt = Date.now();
-}
+// The bridge's press-moment frame (ImageBitmap) covers the monitor at
+// once, so seek buffering (black frame) never shows on the Deck. There
+// is no capture fallback: tabCapture cannot target extension pages.
 function drawSnapToMon(d) {
   if (!d._snapImg || !d.monCanvas) return false;
   ytvjDrawSnap(d.monCanvas, d._snapImg);
   d.monCanvas.style.display = "block";
   return true;
 }
-// The tab-capture stream is only the fallback freeze source now: bridge
-// snapshots cover every deck that has one. Capturing the whole tab
-// continuously costs GPU/CPU the players need, so it runs only while a
-// loaded deck has no bridge frame yet (e.g. the first seconds after LOAD).
-function monNeedsTabCapture() { return decks.some(d => d.id && !d._snapImg); }
-function stopMonSnapStream() {
-  if (monSnapStream) { monSnapStream.getTracks().forEach(t => t.stop()); monSnapStream = null; monSnapVideo.srcObject = null; }
-  decks.forEach(d => { d._monLastAt = 0; });
-}
 function monSeekFreeze(i) {
   const d = decks[i];
   if (!d || !d.monCanvas || d.sync.paused) return;
-  if (!d._snapImg) ensureMonSnapStream();
-  // Prefer the bridge's press-moment frame; fall back to the rolling
-  // tabCapture frame until the first bridge snapshot arrives.
-  if (!drawSnapToMon(d) && d.monLast && d._monLastAt) {
-    d.monCanvas.width = d.monLast.width;
-    d.monCanvas.height = d.monLast.height;
-    d.monCanvas.getContext("2d").drawImage(d.monLast, 0, 0);
-    d.monCanvas.style.display = "block";
-  }
+  drawSnapToMon(d);
   d._monFrozen = true;
   clearTimeout(d._monFreezeTimer);
   // Safety release only; normal release is seek landing (onSeekEnd).
@@ -630,19 +632,6 @@ function monSeekUnfreeze(i) {
   d._monFrozen = false;
   d.monCanvas.style.display = "none";
 }
-// tabCapture needs an extension invocation; retry capture setup on user
-// gestures so a console reopened without an action click recovers.
-document.addEventListener("pointerdown", () => { if (monNeedsTabCapture()) ensureMonSnapStream(); bc.postMessage({ t: "gesture" }); });
-setInterval(() => {
-  if (!monNeedsTabCapture()) { stopMonSnapStream(); return; }
-  ensureMonSnapStream();
-  decks.forEach(d => {
-    if (!d.id || d.sync.paused || d._monFrozen || d._snapImg) return;
-    const ds = d.player.domState;
-    if (ds && (ds.seeking || ds.readyState < 3)) return;
-    monCaptureFrame(d);
-  });
-}, 200);
 
 // ---- LipSync (audio-matching sync via local bridge) ----
 // The bridge (lipsync-bridge/bridge.py) matches DJ output audio against
@@ -775,7 +764,7 @@ async function reloadExtension() {
   await chrome.storage.local.set({ reopenConsole: true });
   chrome.runtime.reload();
 }
-document.querySelector("#reloadExtBtn").onclick = reloadExtension;
+holdToFire(document.querySelector("#reloadExtBtn"), reloadExtension);
 // Update badge: poll the release repo's version.txt; when a newer
 // version exists, tell the user to run update.bat (which fetches it).
 const UPD_VERSION_URL = "https://raw.githubusercontent.com/KantaKoba/yt-vj-extension/main/version.txt";
@@ -809,7 +798,7 @@ document.addEventListener("keydown", e => {
   const tag = (e.target.tagName || "").toLowerCase();
   if (tag === "input" || tag === "textarea" || tag === "select") { if (e.key === "Escape") e.target.blur(); return; }
   const i = activeDeck;
-  if (["1", "2", "3", "4"].includes(e.key)) { const n = parseInt(e.key) - 1; if (decks[n]) { activeDeck = n; selectDeck(n); } }
+  if (["1", "2", "3", "4"].includes(e.key)) { const n = parseInt(e.key) - 1; if (decks[n]) { activeDeck = n; markKbdTarget(); selectDeck(n); } }
   else if (e.key === " ") { e.preventDefault(); playPause(i, decks[i].sync.paused); }
   else if (e.key.toLowerCase() === "s") toggleSync(i);
   else if (e.key.toLowerCase() === "f") tapSync(i);
@@ -844,10 +833,9 @@ $("#tapBtn").onclick = () => {
   }
 };
 $("#blackoutBtn").onclick = () => { blackout = !blackout; $("#blackoutBtn").classList.toggle("active", blackout); sendStateSoon(); };
-$("#fallbackBtn").onclick = () => { fallback = !fallback; $("#fallbackBtn").classList.toggle("active", fallback); sendStateSoon(); };
-$("#labelBtn").onclick = () => { showLabel = !showLabel; sendStateSoon(); };
+$("#labelBtn").onclick = () => { showLabel = !showLabel; $("#labelBtn").classList.toggle("active", showLabel); };
 $("#cropBtn").onclick = () => { crop = !crop; $("#cropBtn").classList.toggle("active", crop); $("#previewStage").classList.toggle("crop", crop); sendStateSoon(); };
-$("#reloadOutBtn").onclick = () => { bc.postMessage({ t: "reloadAll" }); sendState(); };
+holdToFire($("#reloadOutBtn"), () => { bc.postMessage({ t: "reloadAll" }); sendState(); });
 // PROGRAM preview: the DOM bridges stream small frames and the console
 // composites them with the mixer state (opacity, blend, chroma, FX).
 // No tab/screen capture is involved, so no picker and no "sharing"
@@ -859,7 +847,7 @@ const PV_BLEND = { normal: "source-over", screen: "screen", multiply: "multiply"
 function pvDrawDeck(ctx, d, i, W, H) {
   const eff = ytvjEffOpacity(mix, i);
   if (eff < 0.01 || !d.sync.id) return false;
-  const src = d._monFrozen ? (d._snapImg || d.monLast) : (d._pvImg || d._snapImg || d.monLast);
+  const src = d._monFrozen ? d._snapImg : (d._pvImg || d._snapImg);
   if (!src) return false;
   const sw = src.naturalWidth || src.width, sh = src.naturalHeight || src.height;
   if (!sw || !sh) return false;
@@ -869,7 +857,9 @@ function pvDrawDeck(ctx, d, i, W, H) {
   ctx.save();
   ctx.globalAlpha = eff;
   ctx.globalCompositeOperation = PV_BLEND[fx.blend] || "source-over";
-  try { ctx.filter = ytvjFxFilterFull(fx, i); } catch (e) { ctx.filter = "none"; }
+  // An identity FX still costs a filter pass per draw; skip it.
+  const plain = !fx.hue && (fx.sat == null || fx.sat === 100) && !fx.invert && !fx.mono && !(fx.blend || "").startsWith("chroma");
+  try { ctx.filter = plain ? "none" : ytvjFxFilterFull(fx, i); } catch (e) { ctx.filter = "none"; }
   // Cover-fit, then zoom/mirror/crop around the center (the output
   // stage crops by oversizing the frame; 1.12 approximates it here).
   const scale = Math.max(W / sw, H / sh) * (fx.zoom || 1) * (crop ? 1.12 : 1);
@@ -894,15 +884,8 @@ function drawProgramPreview() {
   ctx.restore();
   let drew = false;
   decks.forEach((d, i) => { if (pvDrawDeck(ctx, d, i, W, H)) drew = true; });
-  if (fallback) {
-    ctx.fillStyle = "rgba(0,0,0,0.85)";
-    ctx.fillRect(0, 0, W, H);
-    ctx.fillStyle = "#9f9";
-    ctx.font = "800 20px monospace";
-    ctx.textAlign = "center";
-    ctx.fillText("STANDBY", W / 2, H / 2);
-  }
   if (blackout) { ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H); }
+  pvDrawMarks(ctx, W, H);
   if (showLabel) {
     const visible = decks.map((d, i) => ytvjEffOpacity(mix, i) > 0.02 && d.sync.id ? "D" + (i + 1) : null).filter(Boolean);
     ctx.fillStyle = "rgba(0,0,0,0.55)";
@@ -915,10 +898,50 @@ function drawProgramPreview() {
   const wait = $("#pvWait");
   if (wait) wait.style.display = drew ? "none" : "";
 }
-setInterval(drawProgramPreview, 100);
+// Draw as soon as a bridge frame arrives (next animation frame) rather
+// than on a fixed 100ms tick, which added up to 100ms of display lag.
+// The slow tick only refreshes the anomaly marks.
+let pvDrawQueued = false;
+function schedulePvDraw() {
+  if (pvDrawQueued || !previewOn) return;
+  pvDrawQueued = true;
+  requestAnimationFrame(() => { pvDrawQueued = false; drawProgramPreview(); });
+}
+setInterval(schedulePvDraw, 250);
+// Anomaly marks (A8): the preview is rebuilt from the console monitors,
+// so a failure of the output window's own player would not show. Mark
+// a visible deck whose output player is not playing (beyond a normal
+// seek's buffering) or not reporting, and one whose frames stopped.
+const PV_OUT_GRACE_MS = 1500, PV_STALE_MS = 1000;
+function pvDeckMark(d, i, now) {
+  if (!d.sync.id || d.sync.paused || ytvjEffOpacity(mix, i) < 0.01) { d._outBadSince = 0; return null; }
+  const outOk = d._outAt && now - d._outAt < 2000 && d.outState === 1;
+  if (outOk) d._outBadSince = 0;
+  else if (!d._outBadSince) d._outBadSince = now;
+  if (!outOk && now - d._outBadSince > PV_OUT_GRACE_MS) return "出力停止";
+  if (d._pvOn && !d._monFrozen && (!d._pvAt || now - d._pvAt > PV_STALE_MS)) return "映像遅延";
+  return null;
+}
+function pvDrawMarks(ctx, W, H) {
+  const now = Date.now(), marks = [];
+  decks.forEach((d, i) => { d._pvMark = pvDeckMark(d, i, now); if (d._pvMark) marks.push("D" + (i + 1) + " " + d._pvMark); });
+  if (!marks.length) return;
+  ctx.save();
+  ctx.strokeStyle = "#ff3355"; ctx.lineWidth = 6; ctx.strokeRect(3, 3, W - 6, H - 6);
+  ctx.fillStyle = "rgba(255,51,85,0.9)"; ctx.fillRect(0, H - 24, W, 24);
+  ctx.fillStyle = "#fff"; ctx.font = "700 13px system-ui, sans-serif"; ctx.textAlign = "left";
+  ctx.fillText("⚠ " + marks.join(" / "), 8, H - 7);
+  ctx.restore();
+}
+// Frames stream only from decks that are on the preview (A8): an
+// invisible deck costs nothing; a deck fading in resumes at once.
 function applyPreviewState() {
-  decks.forEach(d => { if (d.engine && d.engine.setPreview) d.engine.setPreview(previewOn); });
-  if (!previewOn) decks.forEach(d => { d._pvImg = ytvjSnapReplace(d._pvImg, null); });
+  decks.forEach((d, i) => {
+    const on = previewOn && !!d.sync.id && ytvjEffOpacity(mix, i) >= 0.01;
+    if (on !== d._pvOn && d.engine && d.engine.setPreview) { d._pvOn = on; d.engine.setPreview(on); }
+    if (!on) d._pvImg = ytvjSnapReplace(d._pvImg, null);
+  });
+  schedulePvDraw();
 }
 $("#previewBtn").onclick = () => {
   previewOn = !previewOn;
@@ -931,7 +954,7 @@ $("#previewBtn").onclick = () => {
 };
 $("#historyBtn").onclick = () => $("#historyDrawer").classList.toggle("open");
 $("#histClose").onclick = () => $("#historyDrawer").classList.remove("open");
-$("#histClear").onclick = () => { history = []; chrome.storage.local.set({ ytjHistory: history }); renderHistory(); };
+$("#histClear").onclick = () => { history = history.filter(h => h.pinned); saveHistory(); };
 $("#keyHelpBtn").onclick = () => $("#keyHelp").classList.toggle("open");
 $("#keyHelpClose").onclick = () => $("#keyHelp").classList.remove("open");
 

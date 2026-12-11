@@ -107,8 +107,7 @@
   // the embed frame, BEFORE a seek/pause lands, so the parent can hold
   // the exact frame from the moment of the press instead of YouTube's
   // black buffering frame. MSE-fed video draws to canvas without
-  // tainting it; failures are ignored (the parent falls back to its
-  // tabCapture frame).
+  // tainting it; failures are reported once in the state (snapErr).
   // Fast path: createImageBitmap copies the current frame when called,
   // so the seek can be issued right after; the bitmap is transferred
   // to the parent (no JPEG encode here, no decode there). The JPEG
@@ -152,7 +151,7 @@
   function maybePvFrame() {
     if (!previewOn || pvBusy || !video || !video.videoWidth || video.readyState < 2) return;
     const now = Date.now();
-    if (now - lastPvAt < 80) return;
+    if (now - lastPvAt < 50) return; // ~20fps: the console draws each on arrival
     lastPvAt = now;
     const w = Math.min(480, video.videoWidth);
     const h = Math.max(2, Math.round(w * video.videoHeight / video.videoWidth));
@@ -180,6 +179,9 @@
     const v = document.querySelector("video");
     if (v && v !== video) {
       video = v;
+      // A new source (the player loading another video): take the first
+      // clean frame of it at once instead of up to 2s later.
+      video.addEventListener("loadstart", () => { lastSnapAt = 0; });
       video.addEventListener("seeking", () => { if (trace && !trace.seekingEv) trace.seekingEv = T(); report(); });
       video.addEventListener("seeked", () => {
         if (trace && !trace.seeked) {
@@ -210,6 +212,10 @@
     if (d.cmd === "sync") {
       // Player state when a changed sync (e.g. a skip) arrived, not on
       // the periodic resends (trace: why a seek waited).
+      // Another video on this deck: the parent dropped the old frame, so
+      // send a fresh one soon. Wait 0.5s so the old video's last frame
+      // (still on screen until the player switches) is not the one sent.
+      if (sync && d.sync.id !== sync.id) lastSnapAt = Date.now() - 1500;
       const changed = !sync || d.sync.baseTime !== sync.baseTime || d.sync.currentTime !== sync.currentTime || d.sync.paused !== sync.paused;
       if (video && changed) syncRecvState = { rs: video.readyState, seeking: !!video.seeking };
       sync = d.sync; syncRecvAt = T();
