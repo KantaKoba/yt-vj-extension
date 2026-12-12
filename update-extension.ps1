@@ -57,6 +57,29 @@ if (Test-Path $fontKeep) {
 $manifest = Get-Content (Join-Path $dest "extension\manifest.json") -Raw -Encoding UTF8 | ConvertFrom-Json
 $version = $manifest.version
 Write-Host "Extracted: v$version -> $dest\extension"
+
+# LipSync bridge (optional): install or update the Windows build in its
+# own folder (not wiped with the extension), then start it once in the
+# background. The console, reloading in a moment, connects to it and the
+# bridge registers itself with Chrome, so from then on opening the
+# console starts it automatically (Native Messaging). Any failure here
+# leaves the extension update untouched.
+$bridgeDir = Join-Path $env:USERPROFILE "yt-vj-lipsync"
+$bridgeUrl = "https://github.com/KantaKoba/yt-vj-extension/releases/download/lipsync-bridge-latest/ytvj-lipsync-win.zip"
+try {
+    Write-Host "Updating the LipSync bridge..."
+    $bridgeZip = Join-Path $env:TEMP "ytvj-lipsync-win.zip"
+    Invoke-WebRequest -Uri $bridgeUrl -OutFile $bridgeZip -UseBasicParsing
+    Get-Process -Name "ytvj-lipsync" -ErrorAction SilentlyContinue | Stop-Process -Force
+    Start-Sleep -Milliseconds 800
+    if (Test-Path $bridgeDir) { Remove-Item $bridgeDir -Recurse -Force }
+    Expand-Archive -Path $bridgeZip -DestinationPath $bridgeDir -Force
+    $bridgeExe = Join-Path $bridgeDir "ytvj-lipsync.exe"
+    Start-Process -FilePath $bridgeExe -ArgumentList "--exit-when-idle" -WindowStyle Hidden
+    Write-Host "LipSync bridge ready: $bridgeDir"
+} catch {
+    Write-Host "LipSync bridge not updated (optional): $($_.Exception.Message)"
+}
 Write-Host "If the console is open, it reloads itself within a few seconds."
 Write-Host "If not, launch it from the extension icon."
 
