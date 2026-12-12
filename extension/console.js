@@ -184,8 +184,10 @@ function makeDeck(i) {
     onPvFrame: (data, cap) => {
       ytvjSnapSource(data, img => { d._pvImg = ytvjSnapReplace(d._pvImg, img); d._pvAt = Date.now(); d._pvCap = cap || d._pvAt; d._pvN = (d._pvN || 0) + 1; schedulePvDraw(); });
     },
-    // Video ended: restart from the beginning.
-    onEnded: () => { rebase(d, { currentTime: 0 }); sendState(); }
+    // Player reports its video ended: restart from the beginning. Only
+    // a fallback for an unknown duration; restartAtEnd() normally acts
+    // first on the shared clock, so skip if it already did.
+    onEnded: () => { if (ytvjExpected(d.sync, Date.now()) > 1) { rebase(d, { currentTime: 0 }); sendState(); } }
   });
   d.player.onTrace = btr => { const tr = d._seekTrace; if (tr && !tr.bridge) { tr.bridge = btr; seekTraceMaybeDone(d); } };
   d.progEl = el.querySelector(".progress"); d.progFill = el.querySelector(".progress-fill"); d.timeEl = el.querySelector(".time");
@@ -616,8 +618,20 @@ setInterval(() => {
 // the bar in 0.05% steps), so most frames touch no DOM; the bar moves
 // by transform, so its updates cause no layout in the page hosting the
 // monitor players.
+// End of video -> back to the start. The console owns the clock, so it
+// decides from the clock, not from a player's "ended" report: the bridge
+// used to call play() on the ended video, restarting it locally before
+// the report went out, and the clock then stayed at the end while the
+// players ran from 0 (seen as "Deck 3 does not loop").
+function restartAtEnd(d) {
+  const s = d.sync;
+  if (!s.id || s.paused || !(s.duration > 1)) return;
+  if (ytvjExpected(s, Date.now()) >= s.duration - 0.03) { rebase(d, { currentTime: 0 }); sendState(); }
+}
+setInterval(() => decks.forEach(restartAtEnd), 250);
 (function beatLoop() {
   decks.forEach(d => {
+    restartAtEnd(d);
     const p = posOf(d);
     // Unified play/pause toggle reflects the deck's current state.
     if (d.toggleBtn) {

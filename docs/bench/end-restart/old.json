@@ -1,0 +1,119 @@
+{
+ "ext": "/home/kobayashi/youtube-sync-vj-extension/.tmp/v690/extension",
+ "rounds": [
+  [
+   {
+    "deck": 1,
+    "maxExp": 60.01,
+    "dur": 60.008,
+    "restartedMs": 1066,
+    "endedReported": false,
+    "clockNow": 3.94,
+    "monitorPos": 3.84
+   },
+   {
+    "deck": 2,
+    "maxExp": 60.01,
+    "dur": 60.008,
+    "restartedMs": 1126,
+    "endedReported": false,
+    "clockNow": 3.89,
+    "monitorPos": 3.79
+   },
+   {
+    "deck": 3,
+    "maxExp": 60.01,
+    "dur": 60.008,
+    "restartedMs": 1186,
+    "endedReported": false,
+    "clockNow": 3.83,
+    "monitorPos": 3.73
+   },
+   {
+    "deck": 4,
+    "maxExp": 5,
+    "dur": 60.008,
+    "restartedMs": null,
+    "endedReported": false,
+    "clockNow": 5,
+    "monitorPos": 4.9
+   }
+  ],
+  [
+   {
+    "deck": 1,
+    "maxExp": 60.01,
+    "dur": 60.008,
+    "restartedMs": null,
+    "endedReported": false,
+    "clockNow": 60.01,
+    "monitorPos": 1.73
+   },
+   {
+    "deck": 2,
+    "maxExp": 60.01,
+    "dur": 60.008,
+    "restartedMs": null,
+    "endedReported": false,
+    "clockNow": 60.01,
+    "monitorPos": 1.7
+   },
+   {
+    "deck": 3,
+    "maxExp": 60.01,
+    "dur": 60.008,
+    "restartedMs": null,
+    "endedReported": false,
+    "clockNow": 60.01,
+    "monitorPos": 1.61
+   },
+   {
+    "deck": 4,
+    "maxExp": 60.01,
+    "dur": 60.008,
+    "restartedMs": 1249,
+    "endedReported": false,
+    "clockNow": 3.77,
+    "monitorPos": 3.71
+   }
+  ],
+  [
+   {
+    "deck": 1,
+    "maxExp": 60.01,
+    "dur": 60.008,
+    "restartedMs": 1108,
+    "endedReported": false,
+    "clockNow": 3.91,
+    "monitorPos": 3.8
+   },
+   {
+    "deck": 2,
+    "maxExp": 60.01,
+    "dur": 60.008,
+    "restartedMs": 1108,
+    "endedReported": false,
+    "clockNow": 3.91,
+    "monitorPos": 3.8
+   },
+   {
+    "deck": 3,
+    "maxExp": 60.01,
+    "dur": 60.008,
+    "restartedMs": null,
+    "endedReported": false,
+    "clockNow": 60.01,
+    "monitorPos": 1.66
+   },
+   {
+    "deck": 4,
+    "maxExp": 60.01,
+    "dur": 60.008,
+    "restartedMs": 1432,
+    "endedReported": false,
+    "clockNow": 3.6,
+    "monitorPos": 3.49
+   }
+  ]
+ ]
+}

@@ -272,7 +272,11 @@
         lastSeekAt = now;
       }
     } else {
-      if (video.paused && video.readyState >= 2) { const p = video.play(); if (p) p.catch(() => {}); }
+      // An ended video with the clock still at the end waits for the
+      // console to restart the clock: play() here would restart it
+      // locally and hide the end from the console.
+      const atEnd = video.ended && sync.duration > 0 && exp >= sync.duration - 0.25;
+      if (video.paused && video.readyState >= 2 && !atEnd) { const p = video.play(); if (p) p.catch(() => {}); }
       // Seek discipline (learned from the original youtube-vj): never
       // seek into an in-flight seek. Re-seeking while YouTube is still
       // fetching segments restarts the fetch and feels like a full

@@ -235,18 +235,30 @@ check("no tabCapture permission or capture path", !manifest.permissions.includes
   await page.evaluate(() => typeof monSnapStream === "undefined" && typeof ensureMonSnapStream === "undefined") &&
   await outPageEarly.evaluate(() => typeof snapStream === "undefined" && typeof ensureSnapStream === "undefined"));
 check("no watch-page content script", !manifest.content_scripts.some(c => c.js.includes("content.js")) && !fs.existsSync(path.join(extPath, "content.js")));
-// End of video restarts from the beginning
-await page.evaluate(() => seekTo(0, 59.3));
-let restarted = false;
-for (let i = 0; i < 60; i++) {
-  try {
-    const f = page.frames().find(fr => fr.url().includes("youtube-nocookie.com/embed"));
-    const st = await f.evaluate(() => { const v = document.querySelector("video"); return { ct: v.currentTime, paused: v.paused }; });
-    if (st.ct < 3 && !st.paused) { restarted = true; break; }
-  } catch (e) { /* frame navigating during restart: retry */ }
-  await sleep(150);
-}
-check("video restarts at end", restarted);
+// End of video restarts from the beginning. Replaced after the user's
+// "Deck 3 does not loop" report: the old check only watched the player,
+// which also passed when the player restarted itself while the shared
+// clock stayed at the end. Now the clock must restart and the monitor
+// must follow it and stay with it.
+const endRestart = (i) => page.evaluate(async (i) => {
+  const d = decks[i];
+  seekTo(i, d.sync.duration - 0.7);
+  const t0 = Date.now();
+  let at = null;
+  while (Date.now() - t0 < 4000) {
+    await new Promise(r => setTimeout(r, 30));
+    if (at == null && ytvjExpected(d.sync, Date.now()) < 2) at = Date.now();
+    if (at != null && Date.now() - at > 1000) break;
+  }
+  const ds = d.player.domState, exp = ytvjExpected(d.sync, Date.now());
+  return { restartedMs: at && at - t0, clock: +exp.toFixed(2), monitor: ds ? +ds.pos.toFixed(2) : null, playing: ds ? !ds.paused : null };
+}, i);
+await page.waitForFunction(() => decks[0].sync.duration > 0, null, { timeout: 10000 });
+// The failure was a race, so one pass proves little: three in a row.
+const endOk = r => r.restartedMs != null && r.clock < 3 && r.monitor != null && Math.abs(r.monitor - r.clock) < 0.5 && r.playing;
+const er1 = [];
+for (let k = 0; k < 3; k++) er1.push(await endRestart(0));
+check("video restarts at end (clock and player, 3 in a row)", er1.every(endOk), JSON.stringify(er1));
 
 // Seek bar click to ~50% (wait for duration first: a click before the
 // duration lands seeks to 0)
@@ -717,6 +729,11 @@ check("/ key opens the search window", (await searchWins()).length === 1);
 check("key help lists /", await page.evaluate(() => [...document.querySelectorAll("#keyHelp td:first-child")].some(td => td.textContent.trim() === "/")));
 for (const w of await searchWins()) await sw.evaluate(id => chrome.windows.remove(id), w.id).catch(() => {});
 await page.bringToFront();
+
+// Deck 3 loops too (the reported case): decks 2-4 were loaded above.
+await page.waitForFunction(() => decks[2].sync.id && decks[2].sync.duration > 0 && decks[2].player.domState, null, { timeout: 15000 }).catch(() => {});
+const er3 = await endRestart(2);
+check("deck 3 restarts at end (clock and player)", endOk(er3), JSON.stringify(er3));
 
 // Single-instance: opening a second console must close the first
 {

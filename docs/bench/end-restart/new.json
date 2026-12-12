@@ -1,0 +1,119 @@
+{
+ "ext": "/home/kobayashi/youtube-sync-vj-extension/yt-vj-extension/extension",
+ "rounds": [
+  [
+   {
+    "deck": 1,
+    "maxExp": 59.98,
+    "dur": 60.008,
+    "restartedMs": 989,
+    "endedReported": false,
+    "clockNow": 4.04,
+    "monitorPos": 3.92
+   },
+   {
+    "deck": 2,
+    "maxExp": 59.97,
+    "dur": 60.008,
+    "restartedMs": 1050,
+    "endedReported": false,
+    "clockNow": 3.98,
+    "monitorPos": 3.96
+   },
+   {
+    "deck": 3,
+    "maxExp": 59.98,
+    "dur": 60.008,
+    "restartedMs": 1131,
+    "endedReported": false,
+    "clockNow": 3.89,
+    "monitorPos": 3.78
+   },
+   {
+    "deck": 4,
+    "maxExp": 59.99,
+    "dur": 60.008,
+    "restartedMs": 1214,
+    "endedReported": false,
+    "clockNow": 3.83,
+    "monitorPos": 3.81
+   }
+  ],
+  [
+   {
+    "deck": 1,
+    "maxExp": 59.97,
+    "dur": 60.008,
+    "restartedMs": 985,
+    "endedReported": false,
+    "clockNow": 4.04,
+    "monitorPos": 3.97
+   },
+   {
+    "deck": 2,
+    "maxExp": 59.98,
+    "dur": 60.008,
+    "restartedMs": 1066,
+    "endedReported": false,
+    "clockNow": 3.95,
+    "monitorPos": 3.88
+   },
+   {
+    "deck": 3,
+    "maxExp": 59.98,
+    "dur": 60.008,
+    "restartedMs": 1128,
+    "endedReported": false,
+    "clockNow": 3.89,
+    "monitorPos": 3.77
+   },
+   {
+    "deck": 4,
+    "maxExp": 59.97,
+    "dur": 60.008,
+    "restartedMs": 1189,
+    "endedReported": false,
+    "clockNow": 3.82,
+    "monitorPos": 3.77
+   }
+  ],
+  [
+   {
+    "deck": 1,
+    "maxExp": 59.97,
+    "dur": 60.008,
+    "restartedMs": 983,
+    "endedReported": false,
+    "clockNow": 4.04,
+    "monitorPos": 4
+   },
+   {
+    "deck": 2,
+    "maxExp": 59.96,
+    "dur": 60.008,
+    "restartedMs": 1043,
+    "endedReported": false,
+    "clockNow": 3.97,
+    "monitorPos": 3.94
+   },
+   {
+    "deck": 3,
+    "maxExp": 59.99,
+    "dur": 60.008,
+    "restartedMs": 1144,
+    "endedReported": false,
+    "clockNow": 3.87,
+    "monitorPos": 3.84
+   },
+   {
+    "deck": 4,
+    "maxExp": 59.98,
+    "dur": 60.008,
+    "restartedMs": 1206,
+    "endedReported": false,
+    "clockNow": 3.81,
+    "monitorPos": 3.76
+   }
+  ]
+ ]
+}
