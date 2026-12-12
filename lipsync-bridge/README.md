@@ -1,4 +1,4 @@
-# LipSync bridge v0.4.1
+# LipSync bridge v0.4.2
 
 DJ が流している音を VJ の PC で聞き取り、MV の「今どこか」を自動で合わせるためのローカルブリッジです。YT-VJ BPM Sync 拡張の LIPSYNC 機能と連携します。仕様は `docs/phase5-lipsync-spec.md` の 9章にあります。
 
@@ -22,7 +22,7 @@ DJ が流している音を VJ の PC で聞き取り、MV の「今どこか」
 
 - yt-dlp が YouTube で使う JavaScript 実行環境（Deno）が PC に無ければ、最初に MV を解析するときに自動でダウンロードします（`%USERPROFILE%\.ytvj-lipsync\tools\`）。
 - Windows の「サウンド設定 → 入力 → マイクのプロパティ」で、ノイズ抑制などの「音声の拡張」を OFF にする（音楽が削られて照合しにくくなるため）。
-- コンソールの「詳細」に「LIPSYNC補助: 接続中 v0.4.1（自動起動）」と出ていれば準備完了。「未導入（update.bat を実行）」と出たら、`update.bat` をもう一度実行する。それでも直らなければ、表示にマウスを乗せて出る文（理由とコンソールの ID）と、update.bat の窓の「auto-start registered for:」の行を見比べる。
+- コンソールの「詳細」に「LIPSYNC補助: 接続中 v0.4.2（自動起動）」と出ていれば準備完了。「未導入（update.bat を実行）」と出たら、`update.bat` をもう一度実行する。それでも直らなければ、表示にマウスを乗せて出る文（理由とコンソールの ID）と、update.bat の窓の「auto-start registered for:」の行を見比べる。
 
 （開発用・予備）Python で動かす場合: Python 3.11 以降を入れ、`setup-lipsync-bridge.bat` を実行して、`start-lipsync-bridge.bat` で起動する。最初の1回コンソールとつながれば、以後はこちらも自動起動になる。
 
@@ -83,6 +83,7 @@ python -B bridge.py --device N         # 入力を番号で指定して起動
 python -B bridge.py --list-devices     # 入力の一覧
 python -B bridge.py --prefetch VIDEOID # 参照だけ先に取得
 python -B bridge.py --audio-latency 0.05   # 報告する位置を 50ms 先にずらす
+python -B bridge.py --port 8765              # このポートだけを使う（ふだんは 8765→28765→38765 の空いているもの）
 python -B bridge.py --register <拡張のフォルダ>   # 自動起動の登録だけして終わる（update.bat が使う）
 python -B bridge.py --simulate ref.wav --offset 37.42 --rate 1.03   # 試験用（ネット不要）
 ```

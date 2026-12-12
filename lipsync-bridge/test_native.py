@@ -9,6 +9,11 @@
 5. update.bat's registration: the id Chrome derives from the extension
    folder (and the ids Chrome's profiles use for it), via --register
 6. started hidden by update.bat (--exit-when-idle): logs to a file
+7. double-clicked while one runs: says so and exits cleanly (no crash)
+8. a port Windows will not let us use (bound, nobody answers): Chrome's
+   launch reports `port-blocked` instead of a false `already`
+9. another program on the first port: the next port is used, found
+   through /ytvj
 Run: python -B test_native.py
 """
 import asyncio
@@ -101,6 +106,47 @@ check("hidden start logs to a file and leaves when idle",
       r.returncode == 0 and os.path.exists(log6) and "started by update.bat" in open(log6, encoding="utf-8").read(), f"rc={r.returncode}")
 
 
+# 8. blocked port: held without listening, like a reserved range
+blk = socket.socket(); blk.bind(("127.0.0.1", 0)); port8 = blk.getsockname()[1]
+pb = subprocess.Popen([sys.executable, "-B", os.path.join(HERE, "bridge.py"), f"chrome-extension://{EXT}/", "--port", str(port8)],
+                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+m8 = native.read_msg(pb.stdout)
+try:
+    rc8 = pb.wait(20)
+except subprocess.TimeoutExpired:
+    pb.kill(); rc8 = None
+blk.close()
+check("blocked port reported as such, not as 'already'", m8 == {"type": "port-blocked", "ports": [port8]} and rc8 == 0, f"{m8} rc={rc8}")
+
+# 9. another program holds the first port (8765 on the user's PC): the
+# bridge takes the next one, says which, and answers /ytvj there; a
+# second launch finds it there and answers 'already'.
+import urllib.request  # noqa: E402
+foreign = socket.socket(); foreign.bind(("127.0.0.1", 0)); foreign.listen(4); portA = foreign.getsockname()[1]
+portB = free_port()
+env9 = dict(os.environ, YTVJ_BRIDGE_PORTS=f"{portA},{portB}", YTVJ_IDLE_EXIT_S="3")
+p9 = subprocess.Popen([sys.executable, "-B", os.path.join(HERE, "bridge.py"), f"chrome-extension://{EXT}/"],
+                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env9)
+m9 = native.read_msg(p9.stdout)
+check("port taken by another program: next port used", m9 and m9.get("type") == "started" and m9.get("port") == portB, json.dumps(m9))
+try:
+    ident = urllib.request.urlopen(f"http://127.0.0.1:{portB}/ytvj", timeout=3).read().decode()
+except Exception as e:
+    ident = repr(e)
+check("bridge answers /ytvj (how the console finds it)", ident.startswith("ytvj-lipsync"), ident.strip())
+p9b = subprocess.Popen([sys.executable, "-B", os.path.join(HERE, "bridge.py"), f"chrome-extension://{EXT}/"],
+                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env9)
+m9b = native.read_msg(p9b.stdout)
+p9b.wait(20)
+check("second launch finds it past the other program", m9b == {"type": "already", "port": portB}, json.dumps(m9b))
+p9.stdin.close()
+try:
+    p9.wait(20)
+except subprocess.TimeoutExpired:
+    p9.kill()
+foreign.close()
+
+
 # 3. Chrome-style launch
 async def launch_flow():
     import websockets
@@ -129,6 +175,11 @@ async def launch_flow():
         except subprocess.TimeoutExpired:
             p2.kill(); rc2 = None
         check("second launch answers 'already' and leaves", m2 and m2.get("type") == "already" and rc2 == 0, f"{m2} rc={rc2}")
+        # 7. double-clicked by hand while this one runs
+        r7 = await asyncio.to_thread(subprocess.run, [sys.executable, "-B", os.path.join(HERE, "bridge.py"), "--port", str(port)],
+                                     capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        check("hand launch while running: message, no crash", r7.returncode == 0 and "already running" in r7.stdout
+              and "Traceback" not in r7.stdout + r7.stderr, (r7.stdout + r7.stderr).strip()[-200:])
         proc.stdin.close()   # Chrome closes the pipe (console closed)
         await asyncio.sleep(1)
         check("still running while a console is connected", proc.poll() is None)

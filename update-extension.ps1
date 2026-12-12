@@ -144,24 +144,45 @@ Write-Host "If not, launch it from the extension icon."
 # Serve the new version on 127.0.0.1:18765 for 120 seconds so the open
 # console notices and reloads itself. A raw TcpListener is used instead
 # of HttpListener: it needs no URL reservation and cannot hit prefix
-# conflicts with a previous run's registration.
+# conflicts with a previous run's registration. Another program may hold
+# 18765 for good: then 28766 is used (consoles from this update on look there).
 $tcp = $null
 $started = $false
-for ($i = 0; $i -lt 30; $i++) {
+$port = 0
+for ($i = 0; $i -lt 15 -and -not $started; $i++) {
+    foreach ($p in 18765, 28766) {
+        try {
+            $tcp = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, $p)
+            $tcp.Start()
+            $started = $true
+            $port = $p
+            break
+        } catch { $tcp = $null }
+    }
+    if (-not $started) { Start-Sleep -Seconds 2 }
+}
+if ($port -ne 18765) {
+    Write-Host "Port 18765 is busy (another update window may be open, or another program uses it)."
+    # Name who holds it, so a report can tell what is in the way.
     try {
-        $tcp = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 18765)
-        $tcp.Start()
-        $started = $true
-        break
-    } catch { Start-Sleep -Seconds 2 }
+        Get-NetTCPConnection -LocalPort 18765 -State Listen -ErrorAction Stop | ForEach-Object {
+            $p = Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue
+            $cmd = (Get-CimInstance Win32_Process -Filter "ProcessId=$($_.OwningProcess)" -ErrorAction SilentlyContinue).CommandLine
+            Write-Host "  in use by: $($p.ProcessName) (PID $($_.OwningProcess)) $cmd"
+        }
+    } catch { Write-Host "  (could not tell which program holds it: netstat -ano | findstr 18765)" }
 }
 if (-not $started) {
-    Write-Host "Port 18765 is busy (another update window may be open)."
-    Write-Host "Close the other update window, or use the reload button in the console header."
+    Write-Host "Ports 18765 and 28766 are both busy."
+    Write-Host "Close other update windows, or use the reload button in the console header."
     Read-Host "Press Enter to exit"
     exit 1
 }
-Write-Host "Serving version v$version on port 18765 for 120 seconds..."
+if ($port -ne 18765) {
+    Write-Host "Using port $port instead. A console from before this update does not look there:"
+    Write-Host "if it does not reload by itself, use the reload button in the console header."
+}
+Write-Host "Serving version v$version on port $port for 120 seconds..."
 $body = [System.Text.Encoding]::UTF8.GetBytes($version)
 $head = "HTTP/1.1 200 OK`r`nContent-Type: text/plain`r`nAccess-Control-Allow-Origin: *`r`nContent-Length: $($body.Length)`r`nConnection: close`r`n`r`n"
 $headBytes = [System.Text.Encoding]::ASCII.GetBytes($head)

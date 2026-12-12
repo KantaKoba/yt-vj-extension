@@ -62,7 +62,7 @@ from pool import Identifier, Pool
 import native
 import tools
 
-BRIDGE_VERSION = "0.4.1"
+BRIDGE_VERSION = "0.4.2"
 
 SPAN_S = 14.0         # audio kept for feature extraction
 LIVE_S = 12.0         # features handed to the matcher
@@ -558,23 +558,70 @@ def selftest():
     return ok
 
 
-def port_busy(port):
+# Ports the bridge may listen on, in order. Another program on the PC
+# can hold 8765 (it is a common default): the bridge then takes the next
+# free one. The console learns the port from Chrome's launch, or finds
+# it by asking each port for /ytvj (only this bridge answers that).
+PORTS = [int(p) for p in os.environ.get("YTVJ_BRIDGE_PORTS", "8765,28765,38765").split(",")]
+ID_PATH = "/ytvj"
+ID_TEXT = "ytvj-lipsync"
+
+
+def port_state(port):
+    """"free", "ours" (this bridge already runs there) or "other"
+    (another program holds it, or Windows will not let us use it)."""
     import socket
+    import urllib.request
     s = socket.socket()
     try:
         s.bind(("127.0.0.1", port))
-        return False
+        return "free"
     except OSError:
-        return True
+        pass
     finally:
         s.close()
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}{ID_PATH}", timeout=1.5) as r:
+            return "ours" if r.read(64).decode("ascii", "replace").startswith(ID_TEXT) else "other"
+    except Exception:
+        return "other"
+
+
+def pick_port(ports):
+    """("ours", port) if a bridge already runs, ("free", port) for the
+    first port we can take, or (None, None) when every port is taken."""
+    others = []
+    for p in ports:
+        st = port_state(p)
+        if st == "ours":
+            return "ours", p
+        if st == "free":
+            for o in others:
+                print(f"[lipsync] port {o} is used by another program: using {p}")
+            return "free", p
+        others.append(p)
+    return None, None
+
+
+NO_PORT_HELP = ("ports {ports} are all used by other programs. "
+                "Find them with: netstat -ano | findstr LISTENING")
+
+
+def identify(connection, request):
+    """websockets process_request: answer /ytvj over plain HTTP so the
+    console and a second launch can tell this bridge from other programs."""
+    if request.path.split("?")[0] == ID_PATH:
+        resp = connection.respond(200, f"{ID_TEXT} {BRIDGE_VERSION}\n")
+        resp.headers["Access-Control-Allow-Origin"] = "*"
+        return resp
+    return None
 
 
 async def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--device", default=None, help="input device index or name")
     ap.add_argument("--list-devices", action="store_true")
-    ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--port", type=int, default=None, help="listen only on this port (default: the first free of PORTS)")
     ap.add_argument("--audio-latency", type=float, default=0.0,
                     help="extra seconds added to the reported position")
     ap.add_argument("--prefetch", action="append", default=[])
@@ -600,26 +647,7 @@ async def main():
         return
     device = int(args.device) if args.device is not None and str(args.device).isdigit() else args.device
 
-    pipe_out = None
-    if is_native:
-        # stdout is Chrome's message pipe: everything else goes to a log.
-        pipe_out = sys.stdout.buffer
-        os.makedirs(tools.DATA_DIR, exist_ok=True)
-        log = open(os.path.join(tools.DATA_DIR, "bridge.log"), "a", encoding="utf-8", buffering=1)
-        sys.stdout = sys.stderr = log
-        print(f"[lipsync] started by Chrome {time.strftime('%Y-%m-%d %H:%M:%S')}")
-        if port_busy(args.port):
-            native.write_msg(pipe_out, {"type": "already"})
-            print("[lipsync] a bridge is already running: leaving")
-            return
-    elif args.exit_when_idle:
-        # Started hidden (update.bat): nobody sees the window, so log.
-        os.makedirs(tools.DATA_DIR, exist_ok=True)
-        log = open(os.path.join(tools.DATA_DIR, "bridge.log"), "a", encoding="utf-8", buffering=1)
-        sys.stdout = sys.stderr = log
-        print(f"[lipsync] started by update.bat {time.strftime('%Y-%m-%d %H:%M:%S')}")
-
-    if args.list_devices:
+    if args.list_devices and not is_native:
         for d in AudioInput.list_devices():
             print(f"{d['id']:3d}  {'*' if d['default'] else ' '} {d['name']}")
         return
@@ -628,15 +656,57 @@ async def main():
     if args.prefetch and not args.simulate and args.device is None:
         return
 
+    ports = [args.port] if args.port else PORTS
+    pipe_out = None
+    if is_native:
+        # stdout is Chrome's message pipe: everything else goes to a log.
+        pipe_out = sys.stdout.buffer
+        os.makedirs(tools.DATA_DIR, exist_ok=True)
+        log = open(os.path.join(tools.DATA_DIR, "bridge.log"), "a", encoding="utf-8", buffering=1)
+        sys.stdout = sys.stderr = log
+        print(f"[lipsync] started by Chrome {time.strftime('%Y-%m-%d %H:%M:%S')}")
+        st, port = pick_port(ports)
+        if st == "ours":
+            native.write_msg(pipe_out, {"type": "already", "port": port})
+            print(f"[lipsync] a bridge is already running on port {port}: leaving")
+            return
+        if st is None:
+            native.write_msg(pipe_out, {"type": "port-blocked", "ports": ports})
+            print("[lipsync] " + NO_PORT_HELP.format(ports=ports))
+            return
+    elif args.exit_when_idle:
+        st, port = pick_port(ports)
+        # Started hidden (update.bat): nobody sees the window, so log.
+        os.makedirs(tools.DATA_DIR, exist_ok=True)
+        log = open(os.path.join(tools.DATA_DIR, "bridge.log"), "a", encoding="utf-8", buffering=1)
+        sys.stdout = sys.stderr = log
+        print(f"[lipsync] started by update.bat {time.strftime('%Y-%m-%d %H:%M:%S')}")
+        if st != "free":
+            print(f"[lipsync] a bridge is already running on port {port}: leaving" if st else "[lipsync] " + NO_PORT_HELP.format(ports=ports))
+            return
+    else:
+        st, port = pick_port(ports)
+        if st != "free":
+            # Double-clicked while one already runs (update.bat or Chrome
+            # started it): say so instead of failing and closing the window.
+            if st == "ours":
+                print(f"[lipsync] the bridge is already running (port {port}). Nothing to do.")
+                print("[lipsync] To restart it, end ytvj-lipsync.exe in Task Manager first.")
+            else:
+                print("[lipsync] " + NO_PORT_HELP.format(ports=ports))
+            pause_if_window()
+            return
+
+
     import websockets
     bridge = Bridge(audio_latency=args.audio_latency)
     bridge.loop = asyncio.get_running_loop()
     bridge.native = is_native
-    await websockets.serve(bridge.handle, "127.0.0.1", args.port)
-    print(f"[lipsync] ws://127.0.0.1:{args.port}")
+    await websockets.serve(bridge.handle, "127.0.0.1", port, process_request=identify)
+    print(f"[lipsync] ws://127.0.0.1:{port}")
     if is_native:
         bridge.native_open = True
-        native.write_msg(pipe_out, {"type": "started", "port": args.port, "version": BRIDGE_VERSION})
+        native.write_msg(pipe_out, {"type": "started", "port": port, "version": BRIDGE_VERSION})
 
         def watch_pipe():
             while native.read_msg(sys.stdin.buffer) is not None:
@@ -663,5 +733,29 @@ async def main():
     await asyncio.gather(*tasks)
 
 
+def pause_if_window():
+    """Keep a double-clicked window open long enough to be read."""
+    try:
+        if sys.stdin and sys.stdin.isatty() and sys.stdout and sys.stdout.isatty():
+            input("Press Enter to close.")
+    except Exception:
+        pass
+
+
 if __name__ == "__main__":
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except BaseException:
+        import traceback
+        err = traceback.format_exc()
+        print(err)
+        try:
+            os.makedirs(tools.DATA_DIR, exist_ok=True)
+            with open(os.path.join(tools.DATA_DIR, "bridge.log"), "a", encoding="utf-8") as f:
+                f.write(f"[lipsync] stopped by an error {time.strftime('%Y-%m-%d %H:%M:%S')}\n{err}\n")
+        except Exception:
+            pass
+        pause_if_window()
+        sys.exit(1)

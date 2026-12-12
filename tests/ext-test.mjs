@@ -997,6 +997,26 @@ check("deck 3 restarts at end (clock and player)", endOk(er3), JSON.stringify(er
   check("duplicate console tab closed", consoles.length === 1, `count=${consoles.length}`);
 }
 
+// Bridge on a fallback port (another program holds 8765 on the user's
+// PC): when the connection drops, the console asks the ports for /ytvj
+// and reconnects where the bridge answers.
+{
+  const altIn = [];
+  const altHttp = http.createServer((req, res) => {
+    if (req.url.startsWith("/ytvj")) { res.writeHead(200, { "Content-Type": "text/plain", "Access-Control-Allow-Origin": "*" }); res.end("ytvj-lipsync 0.4.2\n"); }
+    else { res.writeHead(404); res.end(); }
+  });
+  const altOk = await new Promise(r => { altHttp.once("error", () => r(false)); altHttp.listen(28765, "127.0.0.1", () => r(true)); });
+  await ctx.routeWebSocket("ws://127.0.0.1:28765/", ws => {
+    ws.onMessage(msg => { try { altIn.push(JSON.parse(msg)); } catch (e) {} });
+  });
+  if (bridgeRoute) bridgeRoute.close();
+  let found = false;
+  for (let i = 0; i < 30 && altOk; i++) { if (altIn.some(m => m.type === "hello")) { found = true; break; } await sleep(500); }
+  check("console finds the bridge on a fallback port (/ytvj)", found, altOk ? `${altIn.length} msgs` : "port 28765 busy on this machine");
+  altHttp.close();
+}
+
 // Auto-update: serve a newer version -> console detects it and reloads
 // the extension. Note: chrome.runtime.reload() drops extensions loaded
 // via --load-extension in test builds (branded Chrome reloads unpacked
