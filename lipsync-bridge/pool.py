@@ -1,0 +1,257 @@
+"""Pool: a curated set of MVs whose references are analysed ahead, and the
+identifier that tells which pool song the DJ is playing.
+
+Why (docs/pool-brief.md): LipSync must know which MV to follow, and the
+DJ's PC is separate. Songs are identified by matching the microphone
+against every pool reference at once.
+
+Identification: each song's coarse features (12.5fps x 12 bands, z-norm)
+are laid end to end on one long timeline with silent gaps; the live
+window (last 8s) is correlated against the whole timeline per rate
+(0.91-1.09 in steps of 0.03) by blockwise FFT, so a few hundred songs
+cost a fraction of a second. The best song must clear a score and a
+margin over the best *other* song, then be confirmed by consecutive
+scans that agree in position (as the matcher's search does).
+"""
+import json
+import os
+import threading
+import time
+
+import numpy as np
+
+from features import FPS, CENTER_S, znorm
+import tools
+
+ID_FACTOR = 8                  # 100fps -> 12.5fps
+ID_FPS = FPS / ID_FACTOR
+ID_BANDS = 12
+ID_WIN_S = 8.0
+ID_RATES = np.round(np.arange(0.91, 1.0901, 0.03), 2)
+ID_SCORE_MIN = 0.15
+ID_MARGIN_MIN = 0.05
+ID_CONFIRM = 3
+ID_AGREE_S = 0.6
+GAP = 24                       # silent frames between songs
+BLOCK_N = 32768                # FFT size per block
+
+
+def id_coarse(feats):
+    t = (len(feats) // ID_FACTOR) * ID_FACTOR
+    if t == 0:
+        return np.zeros((0, ID_BANDS), dtype=np.float32)
+    f = feats[:t].reshape(-1, ID_FACTOR, feats.shape[1]).mean(axis=1)
+    f = f.reshape(len(f), ID_BANDS, -1).mean(axis=2)
+    return f.astype(np.float32)
+
+
+def _resample(f, rate):
+    n = max(2, int(round(len(f) * rate)))
+    idx = np.linspace(0, len(f) - 1, n)
+    lo = np.floor(idx).astype(int)
+    hi = np.minimum(lo + 1, len(f) - 1)
+    w = (idx - lo)[:, None]
+    return (f[lo] * (1 - w) + f[hi] * w).astype(np.float32)
+
+
+def id_features(feats):
+    """What the identifier keeps per song: coarse and normalised (about
+    0.14MB for 4 minutes, against 2.3MB for the full features)."""
+    return znorm(id_coarse(np.asarray(feats, dtype=np.float32)))
+
+
+class Index:
+    """Immutable search structure over the analysed pool songs; `refs`
+    maps ids to id_features()."""
+    def __init__(self, refs):
+        self.ids = []
+        parts, starts = [], []
+        pos = 0
+        for vid, c in refs.items():
+            if len(c) < 4 * ID_FPS:
+                continue
+            self.ids.append(vid)
+            starts.append(pos)
+            parts.append(c)
+            parts.append(np.zeros((GAP, ID_BANDS), dtype=np.float32))
+            pos += len(c) + GAP
+        self.starts = np.array(starts, dtype=int)
+        self.lens = np.array([len(p) for p in parts[0::2]], dtype=int)
+        self.total = pos
+        self.lmax = int(ID_WIN_S * ID_FPS * ID_RATES.max()) + 2
+        self.hop = BLOCK_N - self.lmax
+        self.blocks = []
+        if not self.ids:
+            return
+        tl = np.concatenate(parts)
+        for b0 in range(0, self.total, self.hop):
+            seg = tl[b0:b0 + BLOCK_N]
+            self.blocks.append((b0, len(seg), np.fft.rfft(seg, BLOCK_N, axis=0).astype(np.complex64)))
+
+    def scan(self, live_feats):
+        """Best (song index, MV seconds of the newest frame, rate, score,
+        margin over the best other song), or None."""
+        if not self.ids:
+            return None
+        live = id_coarse(live_feats[-int(ID_WIN_S * FPS) // ID_FACTOR * ID_FACTOR:])
+        if len(live) < ID_WIN_S * ID_FPS * 0.75:
+            return None
+        song_best = np.full(len(self.ids), -1.0)
+        best = None
+        for r in ID_RATES:
+            lr = znorm(_resample(live, float(r)))
+            L = len(lr)
+            fl = np.fft.rfft(lr[::-1], BLOCK_N, axis=0)
+            scores = np.full(self.total, -1.0, dtype=np.float32)
+            for b0, n, fr in self.blocks:
+                conv = np.fft.irfft((fr * fl).sum(axis=1), BLOCK_N)
+                # lag k (window start at b0+k) is valid while it fits the block
+                valid = min(self.hop, n - L + 1)
+                if valid > 0:
+                    scores[b0:b0 + valid] = conv[L - 1:L - 1 + valid] / (L * ID_BANDS)
+            # per song: window must start inside the song and fit in it
+            for s, (st, ln) in enumerate(zip(self.starts, self.lens)):
+                if ln < L:
+                    continue
+                seg = scores[st:st + ln - L + 1]
+                k = int(np.argmax(seg))
+                v = float(seg[k])
+                if v > song_best[s]:
+                    song_best[s] = v
+                    if best is None or v > best[0]:
+                        best = (v, s, k, float(r), L)
+        if best is None:
+            return None
+        score, s, k, r, L = best
+        others = np.delete(song_best, s)
+        margin = score - (float(others.max()) if len(others) else 0.0)
+        end_pos = ((k + L - 1) * ID_FACTOR + (ID_FACTOR - 1) / 2) / FPS + CENTER_S + (ID_FACTOR - 1) / 2 / FPS * r
+        return s, end_pos, r, score, margin
+
+
+class Identifier:
+    """Confirmed song detection over repeated scans."""
+    def __init__(self):
+        self.refs = {}
+        self.index = Index({})
+        self.dirty = False
+        self.lock = threading.Lock()
+        self.pending = None
+        self.current = None     # {"id", "pos", "rate", "t", "score"}
+        self.last_seen = 0.0
+
+    def set_ref(self, vid, feats):
+        """Keep only the coarse form: the full features of hundreds of
+        songs would take a gigabyte; the matcher loads one from the cache
+        when LipSync follows it."""
+        c = id_features(feats)
+        with self.lock:
+            self.refs[vid] = c
+            self.dirty = True
+
+    def drop(self, vid):
+        with self.lock:
+            if self.refs.pop(vid, None) is not None:
+                self.dirty = True
+
+    def rebuild_if_needed(self):
+        with self.lock:
+            if not self.dirty:
+                return
+            refs = dict(self.refs)
+            self.dirty = False
+        self.index = Index(refs)  # swapped in whole: scans use a snapshot
+
+    def step(self, live_feats, t):
+        """One scan at time t (the newest frame's time). Returns the
+        confirmed detection or None."""
+        idx = self.index
+        res = idx.scan(live_feats)
+        if res is None or res[3] < ID_SCORE_MIN or res[4] < ID_MARGIN_MIN:
+            self.pending = None
+            if self.current and t - self.last_seen > 12.0:
+                self.current = None
+            return self.current
+        s, pos, rate, score, margin = res
+        vid = idx.ids[s]
+        p = self.pending
+        if p and p["id"] == vid and abs(pos - (p["pos"] + p["rate"] * (t - p["t"]))) < ID_AGREE_S:
+            p.update(pos=pos, rate=rate, t=t, hits=p["hits"] + 1, score=score)
+        else:
+            p = self.pending = {"id": vid, "pos": pos, "rate": rate, "t": t, "hits": 1, "score": score}
+        if p["hits"] >= ID_CONFIRM:
+            self.current = {"id": vid, "pos": pos, "rate": rate, "t": t, "score": score}
+            self.last_seen = t
+        elif self.current and self.current["id"] == vid:
+            self.current.update(pos=pos, rate=rate, t=t, score=score)
+            self.last_seen = t
+        return self.current
+
+
+class Pool:
+    """The pool list, persisted next to the reference cache."""
+    def __init__(self, path=None):
+        self.path = path or os.path.join(tools.CACHE_DIR, "pool.json")
+        self.items = {}   # id -> {"title", "state", "code", "added"}
+        self.load()
+
+    def load(self):
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                data = json.load(f)
+            for it in data.get("items", []):
+                self.items[it["id"]] = {"title": it.get("title", ""), "state": "pending", "code": None, "added": it.get("added", 0)}
+        except (FileNotFoundError, ValueError):
+            pass
+        tools.POOL_KEEP.update(self.items)
+
+    def save(self):
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        tmp = self.path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"items": [{"id": k, "title": v["title"], "added": v["added"]} for k, v in self.items.items()]}, f, ensure_ascii=False)
+        os.replace(tmp, self.path)
+
+    def add(self, pairs):
+        n = 0
+        for vid, title in pairs:
+            if vid in self.items:
+                if title and not self.items[vid]["title"]:
+                    self.items[vid]["title"] = title
+                continue
+            self.items[vid] = {"title": title or "", "state": "pending", "code": None, "added": time.time()}
+            n += 1
+        tools.POOL_KEEP.update(self.items)
+        self.save()
+        return n
+
+    def replace(self, pairs):
+        """Make the pool exactly `pairs` (the user's JSON file is the
+        source of truth): others leave, new ones queue, kept ones keep
+        their state. Returns the ids that left."""
+        want = dict(pairs)
+        gone = [k for k in self.items if k not in want]
+        for k in gone:
+            del self.items[k]
+        for vid, title in pairs:
+            if vid in self.items:
+                if title:
+                    self.items[vid]["title"] = title
+            else:
+                self.items[vid] = {"title": title or "", "state": "pending", "code": None, "added": time.time()}
+        tools.POOL_KEEP.clear()
+        tools.POOL_KEEP.update(self.items)
+        self.save()
+        return gone
+
+    def remove(self, vid):
+        if self.items.pop(vid, None) is not None:
+            tools.POOL_KEEP.discard(vid)
+            self.save()
+
+    def summary(self, paused_s=0):
+        items = [{"id": k, "title": v["title"], "state": v["state"], "code": v["code"]} for k, v in self.items.items()]
+        done = sum(1 for v in self.items.values() if v["state"] in ("ready", "error"))
+        return {"type": "pool", "items": items, "done": done, "total": len(items),
+                "ready": sum(1 for v in self.items.values() if v["state"] == "ready"),
+                "paused": int(paused_s)}
