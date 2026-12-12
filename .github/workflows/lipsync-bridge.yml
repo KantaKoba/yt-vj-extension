@@ -27,9 +27,9 @@ jobs:
     env:
       PYTHONUTF8: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
@@ -63,7 +63,7 @@ jobs:
           Copy-Item README.md dist\ytvj-lipsync\
           Compress-Archive -Path dist\ytvj-lipsync\* -DestinationPath ..\ytvj-lipsync-win.zip -Force
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: ytvj-lipsync-win
           path: ytvj-lipsync-win.zip
