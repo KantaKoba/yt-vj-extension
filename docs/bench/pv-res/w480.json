@@ -1,0 +1,1 @@
+{"ext":"yt-vj-extension/extension","css":null,"recvFps":[11.2,11,11,11],"monitors":"in,in,in,in","rafFps":22.3,"pvDrawsPerSec":13.7,"framesShown":265,"delayMs":{"p50":44,"p90":49,"max":93},"longTasks":0,"longTaskMs":0,"consoleTaskMsPerSec":45.6,"bridgeTaskMsPerSec":20.5,"pvW":480,"live":{"framesChange":[true,true,false,true],"driftMs":[-92,-92,-89,-91]}}

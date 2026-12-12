@@ -116,7 +116,7 @@ function ytvjCreatePlayer(iframe, onStateChange) {
     if (data && data.ytvjDom === 1) {
       if (data.type === "hello") p.dom = true;
       if (data.type === "snap") { const snap = data.bitmap || data.data; p.snapData = snap; if (p.onSnap) p.onSnap(snap, data.at); return; }
-      if (data.type === "pvframe") { if (p.onPvFrame) p.onPvFrame(data.bitmap || data.data); else if (data.bitmap && data.bitmap.close) data.bitmap.close(); return; }
+      if (data.type === "pvframe") { if (p.onPvFrame) p.onPvFrame(data.bitmap || data.data, data.cap); else if (data.bitmap && data.bitmap.close) data.bitmap.close(); return; }
       if (data.type === "trace") { if (p.onTrace) p.onTrace(data.trace); return; }
       if (data.type === "state") {
         p.dom = true;
@@ -150,7 +150,8 @@ function ytvjCreatePlayer(iframe, onStateChange) {
     set onTrace(fn) { p.onTrace = fn; },
     set onDomState(fn) { p.onDomState = fn; },
     sendSync(sd, preview) {
-      domPost({ ytvjDom: 1, cmd: "sync", preview: !!preview, sync: { id: sd.id, currentTime: sd.currentTime, baseTime: sd.baseTime, rate: sd.rate, paused: sd.paused, duration: sd.duration, loopStart: sd.loopStart || 0, loopEnd: sd.loopEnd || 0 } });
+      // preview: frame width wanted (0 = off; true means the default).
+      domPost({ ytvjDom: 1, cmd: "sync", preview: preview ? (+preview > 1 ? +preview : 480) : 0, sync: { id: sd.id, currentTime: sd.currentTime, baseTime: sd.baseTime, rate: sd.rate, paused: sd.paused, duration: sd.duration, loopStart: sd.loopStart || 0, loopEnd: sd.loopEnd || 0 } });
     },
     getCurrentTime() {
       if (!p.ctWall) return p.ct;
@@ -499,7 +500,7 @@ function ytvjCreateEngine(opts) {
     if (player.getCurrentTime() - freezePos > 0.02) player.seekTo(freezePos);
   }, 50);
   function setPreview(on) {
-    previewOn = !!on;
+    previewOn = on;
     lastSentSyncKey = null; // force a resend so the bridge sees the flag now
     syncNow();
   }

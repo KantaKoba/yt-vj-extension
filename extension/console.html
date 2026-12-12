@@ -14,7 +14,8 @@
   <filter id="ytvjChroma3"><feColorMatrix type="matrix" values="1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 1.25 -2.5 1.25 0 1"/></filter>
 </svg>
 <!-- Background diagonals (decoration only, behind every panel). -->
-<div class="diagLayer" aria-hidden="true"><svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice">
+<div class="bgGrid" aria-hidden="true"></div>
+<div class="diagLayer" aria-hidden="true"><svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMin slice">
   <defs><pattern id="diagHatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="2" height="8" class="hfill"/></pattern></defs>
   <polygon class="band" points="1430,0 1600,0 1920,320 1920,490"/>
   <line class="ln" x1="1120" y1="0" x2="1920" y2="800"/>
@@ -34,8 +35,8 @@
   <div class="axLogo" aria-hidden="true">YTVJ</div>
   <div class="logoBlock"><div class="logo">YT-VJ <span>BPM SYNC</span></div><div class="micro">YT-VJ <b>//</b> BPM SYNC CONSOLE</div></div>
   <div class="target-box">
-    <label>TARGET BPM</label>
-    <input id="targetBpm" type="number" step="0.1" value="174">
+    <label for="targetBpm" title="DJ が流している曲のテンポ（全デッキ共通）。SYNC を ON にしたデッキは、自分の BPM からこのテンポに速度を合わせる">TARGET BPM</label>
+    <input id="targetBpm" type="number" step="0.1" value="174" title="DJ が流している曲のテンポ（全デッキ共通）。SYNC を ON にしたデッキは、自分の BPM からこのテンポに速度を合わせる。TAP で叩いて測れる">
     <button id="tapBtn">TAP</button>
   </div>
   <span id="verBadge" title="拡張のバージョン"></span>
@@ -78,7 +79,7 @@
       <div id="previewStage"><canvas id="pvCanvas" width="480" height="270"></canvas><div id="pvWait">ブリッジの映像を待っています…</div><div id="previewShield"></div></div>
       <span class="brk tl"></span><span class="brk tr"></span><span class="brk bl"></span><span class="brk br"></span>
     </div>
-    <div class="pvFoot"><span class="micro">+ PREVIEW 480×270 · CONSOLE COMPOSITE</span><span class="micro">BRIDGE <b id="pvFps">0</b> FPS / DECK +</span></div>
+    <div class="pvFoot"><span class="micro">+ PREVIEW <span id="pvRes">480×270</span> · CONSOLE COMPOSITE</span><span class="micro">BRIDGE <b id="pvFps">0</b> FPS / DECK +</span></div>
   </div>
   <!-- Mixer and SYSTEM share the right-hand column: side by side when
        wide, SYSTEM under the mixer when narrow (never under the preview). -->

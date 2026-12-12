@@ -512,6 +512,45 @@ check("numbers use a font with distinct 5/S and 4/Y", await page.evaluate(() => 
   return els.every(e => e && /Orbitron/.test(ff(e).split(",")[0]));
 }));
 
+// ---- Phase 4 Step B tuning ----
+// Transport fits one line at a 4-across deck width.
+await page.setViewportSize({ width: 1530, height: 860 });
+await sleep(400);
+check("transport row on one line (4 decks across)", await page.evaluate(() => {
+  const bs = [...decks[0].toggleBtn.parentElement.querySelectorAll("button")];
+  // Same line = same vertical centre (the play button is taller).
+  const mids = bs.map(b => { const r = b.getBoundingClientRect(); return r.top + r.height / 2; });
+  return bs.length === 7 && Math.max(...mids) - Math.min(...mids) < 2 && getComputedStyle(document.querySelector("#decks")).gridTemplateColumns.split(" ").length === 4;
+}), await page.evaluate(() => JSON.stringify({ cols: getComputedStyle(document.querySelector("#decks")).gridTemplateColumns, tops: [...decks[0].toggleBtn.parentElement.querySelectorAll("button")].map(b => Math.round(b.getBoundingClientRect().top) + ":" + Math.round(b.getBoundingClientRect().width)) })));
+// Preview resolution follows the on-screen size, 480..800 in steps of 32,
+// and the bridge sends frames at that width (or the video's own width).
+const pvRes = await page.evaluate(async () => {
+  const cv = document.querySelector("#pvCanvas");
+  const want = Math.max(480, Math.min(800, Math.round(document.querySelector("#previewStage").getBoundingClientRect().width * devicePixelRatio / 32) * 32));
+  await new Promise(r => setTimeout(r, 800));
+  return { w: cv.width, h: cv.height, want, frameW: decks[0]._pvImg ? decks[0]._pvImg.width : null, label: document.querySelector("#pvRes")?.textContent };
+});
+const vidW = await frame.evaluate(() => document.querySelector("video").videoWidth);
+check("preview resolution fits the display (480-800)", pvRes.w === pvRes.want && pvRes.w > 480 && pvRes.h === Math.round(pvRes.w * 9 / 16) && pvRes.label === `${pvRes.w}×${pvRes.h}`, JSON.stringify(pvRes));
+check("bridge frames at the preview width", pvRes.frameW === Math.min(pvRes.w, vidW), `frame=${pvRes.frameW} video=${vidW}`);
+// Background depth: grid at half, diagonals at a quarter of the scroll,
+// and both still cover the window at the bottom of the page.
+const par = await page.evaluate(async () => {
+  window.scrollTo(0, 300);
+  await new Promise(r => setTimeout(r, 200));
+  const ty = el => { const m = getComputedStyle(el).transform.match(/matrix\(([^)]+)\)/); return m ? +m[1].split(",")[5] : 0; };
+  const g = document.querySelector(".bgGrid"), dl = document.querySelector(".diagLayer");
+  const at300 = g && dl ? [ty(g), ty(dl)] : null;
+  window.scrollTo(0, document.documentElement.scrollHeight);
+  await new Promise(r => setTimeout(r, 200));
+  const covers = g && dl ? g.getBoundingClientRect().bottom >= innerHeight - 1 && dl.getBoundingClientRect().bottom >= innerHeight - 1 : false;
+  window.scrollTo(0, 0);
+  return { at300, covers };
+});
+check("background drifts slower than the page", !!par.at300 && par.at300[0] === -150 && par.at300[1] === -75 && par.covers, JSON.stringify(par));
+check("TARGET BPM explains itself", await page.evaluate(() => (document.querySelector("#targetBpm").title || "").includes("SYNC")));
+await page.setViewportSize({ width: 1280, height: 720 });
+
 // ---- Phase 2.5 ----
 // FALLBACK removed; deck label only on the preview, never the output.
 check("FALLBACK removed", await page.evaluate(() => !document.querySelector("#fallbackBtn")) && await outPage.evaluate(() => !document.querySelector("#stageFallback")));

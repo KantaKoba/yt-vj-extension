@@ -147,21 +147,23 @@
   // (preview flag on sync messages), stream small frames it composites
   // locally. This replaces tab/screen capture for the preview, so no
   // picker and no "sharing" bar ever appears on the output window.
-  let previewOn = false, lastPvAt = 0, pvBusy = false;
+  // pvW: frame width the console asks for (its preview canvas width).
+  let previewOn = false, lastPvAt = 0, pvBusy = false, pvW = 480;
   function maybePvFrame() {
     if (!previewOn || pvBusy || !video || !video.videoWidth || video.readyState < 2) return;
     const now = Date.now();
     if (now - lastPvAt < 50) return; // ~20fps: the console draws each on arrival
     lastPvAt = now;
-    const w = Math.min(480, video.videoWidth);
+    const w = Math.min(pvW, video.videoWidth);
     const h = Math.max(2, Math.round(w * video.videoHeight / video.videoWidth));
     if (snapBitmapOk) {
       pvBusy = true;
+      const cap = Date.now();
       let p;
       try { p = createImageBitmap(video, { resizeWidth: w, resizeHeight: h }); } catch (e) { p = Promise.reject(e); }
       p.then(bm => {
         pvBusy = false;
-        window.parent.postMessage({ ytvjDom: 1, type: "pvframe", bitmap: bm }, "*", [bm]);
+        window.parent.postMessage({ ytvjDom: 1, type: "pvframe", bitmap: bm, cap }, "*", [bm]);
       }).catch(() => { pvBusy = false; snapBitmapOk = false; });
       return;
     }
@@ -219,7 +221,7 @@
       const changed = !sync || d.sync.baseTime !== sync.baseTime || d.sync.currentTime !== sync.currentTime || d.sync.paused !== sync.paused;
       if (video && changed) syncRecvState = { rs: video.readyState, seeking: !!video.seeking };
       sync = d.sync; syncRecvAt = T();
-      if ("preview" in d) previewOn = !!d.preview;
+      if ("preview" in d) { previewOn = !!d.preview; if (d.preview > 0) pvW = Math.min(1280, d.preview); }
       // Act on a changed sync (a skip, pause, play) now instead of on the
       // next animation frame, which is up to a frame (~8ms mean) later.
       if (changed) step();

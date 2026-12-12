@@ -181,8 +181,8 @@ function makeDeck(i) {
     },
     // PROGRAM preview frame from the bridge (small, ~12fps): keep the
     // latest; the composite loop draws it with mixer state applied.
-    onPvFrame: data => {
-      ytvjSnapSource(data, img => { d._pvImg = ytvjSnapReplace(d._pvImg, img); d._pvAt = Date.now(); d._pvN = (d._pvN || 0) + 1; schedulePvDraw(); });
+    onPvFrame: (data, cap) => {
+      ytvjSnapSource(data, img => { d._pvImg = ytvjSnapReplace(d._pvImg, img); d._pvAt = Date.now(); d._pvCap = cap || d._pvAt; d._pvN = (d._pvN || 0) + 1; schedulePvDraw(); });
     },
     // Video ended: restart from the beginning.
     onEnded: () => { rebase(d, { currentTime: 0 }); sendState(); }
@@ -920,12 +920,18 @@ function drawProgramPreview() {
   pvDrawMarks(ctx, W, H);
   if (showLabel) {
     const visible = decks.map((d, i) => ytvjEffOpacity(mix, i) > 0.02 && d.sync.id ? "D" + (i + 1) : null).filter(Boolean);
+    // Sized against a 480-wide canvas so it reads the same at any
+    // preview resolution.
+    const k = W / 480;
+    ctx.save();
+    ctx.scale(k, k);
     ctx.fillStyle = "rgba(0,0,0,0.55)";
     ctx.fillRect(6, 6, 92, 18);
     ctx.fillStyle = "#cfc";
     ctx.font = "700 11px monospace";
     ctx.textAlign = "left";
     ctx.fillText("[ " + (visible.join("+") || "—") + " ]", 10, 19);
+    ctx.restore();
   }
   const wait = $("#pvWait");
   if (wait) wait.style.display = drew ? "none" : "";
@@ -958,19 +964,48 @@ function pvDrawMarks(ctx, W, H) {
   const now = Date.now(), marks = [];
   decks.forEach((d, i) => { d._pvMark = pvDeckMark(d, i, now); if (d._pvMark) marks.push("D" + (i + 1) + " " + d._pvMark); });
   if (!marks.length) return;
+  // Drawn in 480-wide units (see the label) for any canvas size.
+  const k = W / 480, w = 480, h = H / k;
   ctx.save();
-  ctx.strokeStyle = "#ff3355"; ctx.lineWidth = 6; ctx.strokeRect(3, 3, W - 6, H - 6);
-  ctx.fillStyle = "rgba(255,51,85,0.9)"; ctx.fillRect(0, H - 24, W, 24);
+  ctx.scale(k, k);
+  ctx.strokeStyle = "#ff3355"; ctx.lineWidth = 6; ctx.strokeRect(3, 3, w - 6, h - 6);
+  ctx.fillStyle = "rgba(255,51,85,0.9)"; ctx.fillRect(0, h - 24, w, 24);
   ctx.fillStyle = "#fff"; ctx.font = "700 13px system-ui, sans-serif"; ctx.textAlign = "left";
-  ctx.fillText("⚠ " + marks.join(" / "), 8, H - 7);
+  ctx.fillText("⚠ " + marks.join(" / "), 8, h - 7);
   ctx.restore();
 }
+// Preview resolution: the canvas size and the frame width the bridges
+// send. A trade between sharpness and delay; see the Phase 4 Step B
+// tuning in the work log for the measurements behind the value.
+let PV_W = 480;
+function setPreviewWidth(w) {
+  PV_W = w;
+  const cv = $("#pvCanvas");
+  cv.width = w; cv.height = Math.round(w * 9 / 16);
+  setTxt($("#pvRes"), `${cv.width}×${cv.height}`);
+  decks.forEach(d => { if (d._pvOn && d.engine) d.engine.setPreview(PV_W); });
+  schedulePvDraw();
+}
+// The canvas follows the preview's on-screen size (CSS px x device
+// pixel ratio), in steps of 32, between 480 and PV_W_MAX. Measured
+// (4 visible decks): the console's draw cost grows with the pixel count
+// (480: 46, 640: 59, 800: 75, 960: 82 ms/s, headless) while the bridge
+// cost and the capture->draw delay stay flat, so 800 is the knee.
+const PV_W_MIN = 480, PV_W_MAX = 800;
+function fitPreviewRes() {
+  const r = $("#previewStage").getBoundingClientRect();
+  if (!r.width) return;
+  const w = Math.max(PV_W_MIN, Math.min(PV_W_MAX, Math.round(r.width * (window.devicePixelRatio || 1) / 32) * 32));
+  if (w !== PV_W) setPreviewWidth(w);
+}
+let pvFitTimer = null;
+window.addEventListener("resize", () => { clearTimeout(pvFitTimer); pvFitTimer = setTimeout(fitPreviewRes, 200); });
 // Frames stream only from decks that are on the preview (A8): an
 // invisible deck costs nothing; a deck fading in resumes at once.
 function applyPreviewState() {
   decks.forEach((d, i) => {
     const on = previewOn && !!d.sync.id && ytvjEffOpacity(mix, i) >= 0.01;
-    if (on !== d._pvOn && d.engine && d.engine.setPreview) { d._pvOn = on; d.engine.setPreview(on); }
+    if (on !== d._pvOn && d.engine && d.engine.setPreview) { d._pvOn = on; d.engine.setPreview(on ? PV_W : 0); }
     if (!on) d._pvImg = ytvjSnapReplace(d._pvImg, null);
   });
   schedulePvDraw();
@@ -1148,3 +1183,30 @@ function infoTick() {
   setTxt($("#sysCode"), "YTVJ-" + v.replace(/\./g, "").padStart(4, "0"));
 }
 setInterval(infoTick, 500);
+fitPreviewRes();
+
+// Background depth: the grid and the diagonals are fixed layers moved by
+// a fraction of the scroll (grid 0.5, diagonals 0.25), so they drift
+// slower than the panels. Transform-only on composited layers; one
+// update per animation frame at most. Reduced motion: no drift.
+{
+  const grid = $(".bgGrid"), diag = $(".diagLayer");
+  const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  let queued = false;
+  // Each layer must still cover the window at the bottom of the page.
+  const size = () => {
+    const extra = Math.max(0, document.documentElement.scrollHeight - innerHeight);
+    grid.style.height = (innerHeight + extra * 0.5 + 2) + "px";
+    diag.style.height = (innerHeight + extra * 0.25 + 2) + "px";
+  };
+  const move = () => {
+    queued = false;
+    const y = still ? 0 : window.scrollY;
+    grid.style.transform = `translate3d(0,${-Math.round(y * 0.5)}px,0)`;
+    diag.style.transform = `translate3d(0,${-Math.round(y * 0.25)}px,0)`;
+  };
+  window.addEventListener("scroll", () => { if (!queued) { queued = true; requestAnimationFrame(move); } }, { passive: true });
+  window.addEventListener("resize", () => { size(); move(); });
+  new ResizeObserver(size).observe(document.body);
+  size(); move();
+}
