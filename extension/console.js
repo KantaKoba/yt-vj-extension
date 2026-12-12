@@ -741,9 +741,32 @@ function lsSend(o) { if (lsWs && lsWs.readyState === 1) lsWs.send(JSON.stringify
 function lsSetDot(s) { const el = document.querySelector("#lsDot"); if (el) el.className = "lsDot " + s; }
 // Always try to reach the bridge (quietly, every 5s): references are
 // prefetched for every LOADed deck before LIPSYNC is switched on.
-function lsConnect() {
-  if (lsWs) return;
-  try { lsWs = new WebSocket("ws://127.0.0.1:8765"); } catch (e) { lsWs = null; return; }
+// The bridge listens on the first free of these ports (another program
+// on the PC may hold 8765). Chrome's launch tells the port; otherwise the
+// console asks each port for /ytvj, which only the bridge answers.
+// Bridges before 0.4.2 cannot be asked (they answer 426, as any
+// WebSocket server does): 8765 is tried last unless another program
+// clearly answered there.
+const LS_PORTS = [8765, 28765, 38765];
+let lsPort = null, lsFinding = false;
+async function lsFindPort() {
+  let other8765 = false;
+  for (const p of LS_PORTS) {
+    try {
+      const r = await fetch(`http://127.0.0.1:${p}/ytvj`, { cache: "no-store", signal: AbortSignal.timeout(1000) });
+      if (r.ok && (await r.text()).startsWith("ytvj-lipsync")) return p;
+      if (p === 8765 && r.status !== 426) other8765 = true;
+    } catch (e) { /* nothing there */ }
+  }
+  return other8765 ? null : 8765;
+}
+async function lsConnect() {
+  if (lsWs || lsFinding) return;
+  lsFinding = true;
+  const port = lsPort || await lsFindPort();
+  lsFinding = false;
+  if (lsWs || !port) return;
+  try { lsWs = new WebSocket(`ws://127.0.0.1:${port}`); } catch (e) { lsWs = null; return; }
   lsWs.onopen = () => {
     lsSetDot("on");
     $("#poolDrawer").classList.add("online");
@@ -771,7 +794,7 @@ function lsConnect() {
   };
   lsWs.onclose = () => {
     const was = lsWs;
-    lsWs = null; lsSetDot("off"); lsShowState(); $("#poolDrawer").classList.remove("online"); detectShow({ id: null });
+    lsWs = null; lsPort = null; lsSetDot("off"); lsShowState(); $("#poolDrawer").classList.remove("online"); detectShow({ id: null });
     if (lsNativeState !== "missing") lsBridgeShow("未接続");
     // A bridge that went away (closed, crashed) is started again.
     if (was && was._opened) setTimeout(lsTryNative, 1500);
@@ -793,9 +816,9 @@ function lsTryNative() {
   lsNativeState = "starting";
   lsBridgeShow("起動中…");
   lsNative.onMessage.addListener(m => {
-    if (m && (m.type === "started" || m.type === "already")) { lsNativeState = "running"; setTimeout(lsConnect, 200); }
-    // Windows keeps the port for itself (Hyper-V / WSL reserved range).
-    else if (m && m.type === "port-blocked") { lsNativeState = "missing"; lsBridgeShow(`ポート${m.port}が Windows に予約されていて使えない`); }
+    if (m && (m.type === "started" || m.type === "already")) { lsNativeState = "running"; if (m.port) lsPort = m.port; setTimeout(lsConnect, 200); }
+    // Every port is held by other programs (or reserved by Windows).
+    else if (m && m.type === "port-blocked") { lsNativeState = "missing"; lsBridgeShow(`ポート${(m.ports || [m.port]).join("/")}が他のプログラムに使われていて起動できない`); }
   });
   lsNative.onDisconnect.addListener(() => {
     const err = chrome.runtime.lastError && chrome.runtime.lastError.message || "";
@@ -1131,15 +1154,21 @@ checkUpdateBadge();
 setInterval(checkUpdateBadge, 60000);
 setInterval(async () => {
   if (updReloading) return;
-  try {
-    const r = await fetch("http://127.0.0.1:18765/version", { cache: "no-store" });
-    if (!r.ok) return;
-    const v = (await r.text()).trim();
-    if (v && v !== chrome.runtime.getManifest().version) {
-      document.querySelector("#updStatus").textContent = `更新を検出 v${v} → 再読込中…`;
-      reloadExtension();
-    }
-  } catch (e) { /* update server not running: normal state */ }
+  // update.bat serves on 18765, or on 28766 when another program holds
+  // 18765. Only a plain version string counts (not another program).
+  for (const port of [18765, 28766]) {
+    try {
+      const r = await fetch(`http://127.0.0.1:${port}/version`, { cache: "no-store", signal: AbortSignal.timeout(1500) });
+      if (!r.ok) continue;
+      const v = (await r.text()).trim();
+      if (!/^\d+\.\d+\.\d+$/.test(v)) continue;
+      if (v !== chrome.runtime.getManifest().version) {
+        document.querySelector("#updStatus").textContent = `更新を検出 v${v} → 再読込中…`;
+        reloadExtension();
+      }
+      return;
+    } catch (e) { /* update server not running: normal state */ }
+  }
 }, 5000);
 
 // Keyboard shortcuts (ignored while typing in inputs).

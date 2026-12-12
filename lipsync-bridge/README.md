@@ -83,6 +83,7 @@ python -B bridge.py --device N         # 入力を番号で指定して起動
 python -B bridge.py --list-devices     # 入力の一覧
 python -B bridge.py --prefetch VIDEOID # 参照だけ先に取得
 python -B bridge.py --audio-latency 0.05   # 報告する位置を 50ms 先にずらす
+python -B bridge.py --port 8765              # このポートだけを使う（ふだんは 8765→28765→38765 の空いているもの）
 python -B bridge.py --register <拡張のフォルダ>   # 自動起動の登録だけして終わる（update.bat が使う）
 python -B bridge.py --simulate ref.wav --offset 37.42 --rate 1.03   # 試験用（ネット不要）
 ```
