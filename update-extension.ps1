@@ -157,6 +157,14 @@ for ($i = 0; $i -lt 30; $i++) {
 }
 if (-not $started) {
     Write-Host "Port 18765 is busy (another update window may be open)."
+    # Name who holds it, so a report can tell what is in the way.
+    try {
+        Get-NetTCPConnection -LocalPort 18765 -State Listen -ErrorAction Stop | ForEach-Object {
+            $p = Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue
+            $cmd = (Get-CimInstance Win32_Process -Filter "ProcessId=$($_.OwningProcess)" -ErrorAction SilentlyContinue).CommandLine
+            Write-Host "  in use by: $($p.ProcessName) (PID $($_.OwningProcess)) $cmd"
+        }
+    } catch { Write-Host "  (could not tell which program holds it)" }
     Write-Host "Close the other update window, or use the reload button in the console header."
     Read-Host "Press Enter to exit"
     exit 1

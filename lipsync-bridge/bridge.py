@@ -62,7 +62,7 @@ from pool import Identifier, Pool
 import native
 import tools
 
-BRIDGE_VERSION = "0.4.1"
+BRIDGE_VERSION = "0.4.2"
 
 SPAN_S = 14.0         # audio kept for feature extraction
 LIVE_S = 12.0         # features handed to the matcher
@@ -612,6 +612,13 @@ async def main():
             native.write_msg(pipe_out, {"type": "already"})
             print("[lipsync] a bridge is already running: leaving")
             return
+    elif port_busy(args.port):
+        # Double-clicked while one already runs (update.bat or Chrome
+        # started it): say so instead of failing and closing the window.
+        print(f"[lipsync] the bridge is already running (port {args.port} is in use). Nothing to do.")
+        print("[lipsync] To restart it, end ytvj-lipsync.exe in Task Manager first.")
+        pause_if_window()
+        return
     elif args.exit_when_idle:
         # Started hidden (update.bat): nobody sees the window, so log.
         os.makedirs(tools.DATA_DIR, exist_ok=True)
@@ -663,5 +670,29 @@ async def main():
     await asyncio.gather(*tasks)
 
 
+def pause_if_window():
+    """Keep a double-clicked window open long enough to be read."""
+    try:
+        if sys.stdin and sys.stdin.isatty() and sys.stdout and sys.stdout.isatty():
+            input("Press Enter to close.")
+    except Exception:
+        pass
+
+
 if __name__ == "__main__":
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except BaseException:
+        import traceback
+        err = traceback.format_exc()
+        print(err)
+        try:
+            os.makedirs(tools.DATA_DIR, exist_ok=True)
+            with open(os.path.join(tools.DATA_DIR, "bridge.log"), "a", encoding="utf-8") as f:
+                f.write(f"[lipsync] stopped by an error {time.strftime('%Y-%m-%d %H:%M:%S')}\n{err}\n")
+        except Exception:
+            pass
+        pause_if_window()
+        sys.exit(1)

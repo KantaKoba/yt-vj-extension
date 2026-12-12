@@ -9,6 +9,7 @@
 5. update.bat's registration: the id Chrome derives from the extension
    folder (and the ids Chrome's profiles use for it), via --register
 6. started hidden by update.bat (--exit-when-idle): logs to a file
+7. double-clicked while one runs: says so and exits cleanly (no crash)
 Run: python -B test_native.py
 """
 import asyncio
@@ -129,6 +130,11 @@ async def launch_flow():
         except subprocess.TimeoutExpired:
             p2.kill(); rc2 = None
         check("second launch answers 'already' and leaves", m2 and m2.get("type") == "already" and rc2 == 0, f"{m2} rc={rc2}")
+        # 7. double-clicked by hand while this one runs
+        r7 = await asyncio.to_thread(subprocess.run, [sys.executable, "-B", os.path.join(HERE, "bridge.py"), "--port", str(port)],
+                                     capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        check("hand launch while running: message, no crash", r7.returncode == 0 and "already running" in r7.stdout
+              and "Traceback" not in r7.stdout + r7.stderr, (r7.stdout + r7.stderr).strip()[-200:])
         proc.stdin.close()   # Chrome closes the pipe (console closed)
         await asyncio.sleep(1)
         check("still running while a console is connected", proc.poll() is None)
