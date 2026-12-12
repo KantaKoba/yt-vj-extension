@@ -798,6 +798,8 @@ function lsTryNative() {
   lsNative.onDisconnect.addListener(() => {
     const err = chrome.runtime.lastError && chrome.runtime.lastError.message || "";
     lsNative = null;
+    // The reason and this console's id, on hover (for a problem report).
+    $("#lsBridgeStatus").title = err ? `${err} / ID ${chrome.runtime.id}` : "";
     if (/not found|forbidden/i.test(err)) { lsNativeState = "missing"; if (!lsWs) lsBridgeShow("未導入（update.bat を実行）"); }
     else lsNativeState = "";
   });

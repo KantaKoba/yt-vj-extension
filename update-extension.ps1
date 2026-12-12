@@ -4,9 +4,33 @@
 # http://127.0.0.1:18765/version for 90 seconds. The open console polls
 # that endpoint and reloads the extension by itself.
 # Falls back to the newest zip in Downloads when GitHub is unreachable.
+# Updates itself first (the copy on GitHub wins), and installs the
+# LipSync bridge only when its build changed.
 # NOTE: keep this file ASCII-only. Windows PowerShell 5.1 misreads
 # UTF-8 files without a BOM as Shift-JIS and breaks on Japanese text.
 $ErrorActionPreference = "Stop"
+
+# Self-update: run the newest updater from the release repo, so changes
+# to this file reach everyone without copying it by hand. The fresh copy
+# replaces this file and runs once (the flag stops a second round).
+if (-not $env:YTVJ_UPDATER_FRESH) {
+    try {
+        $selfUrl = "https://raw.githubusercontent.com/KantaKoba/yt-vj-extension/main/update-extension.ps1"
+        $selfNew = Join-Path $env:TEMP "yt-vj-update-extension.ps1"
+        Invoke-WebRequest -Uri $selfUrl -OutFile $selfNew -UseBasicParsing
+        $txt = Get-Content $selfNew -Raw
+        if ($txt -match "YT-VJ BPM Sync extension updater" -and
+            (Get-FileHash $selfNew).Hash -ne (Get-FileHash $PSCommandPath).Hash) {
+            Copy-Item $selfNew $PSCommandPath -Force
+            Write-Host "The updater itself was updated. Running the new one..."
+            $env:YTVJ_UPDATER_FRESH = "1"
+            & powershell -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath
+            exit $LASTEXITCODE
+        }
+    } catch {
+        Write-Host "Updater self-check skipped: $($_.Exception.Message)"
+    }
+}
 $dest = Join-Path $env:USERPROFILE "yt-vj-extension"
 $zipUrl = "https://raw.githubusercontent.com/KantaKoba/yt-vj-extension/main/yt-vj-bpm-sync-extension.zip"
 $tmpZip = Join-Path $env:TEMP "yt-vj-bpm-sync-extension.zip"
@@ -59,24 +83,58 @@ $version = $manifest.version
 Write-Host "Extracted: v$version -> $dest\extension"
 
 # LipSync bridge (optional): install or update the Windows build in its
-# own folder (not wiped with the extension), then start it once in the
-# background. The console, reloading in a moment, connects to it and the
-# bridge registers itself with Chrome, so from then on opening the
-# console starts it automatically (Native Messaging). Any failure here
-# leaves the extension update untouched.
+# own folder (not wiped with the extension). The download (about 60MB)
+# happens only when the release holds a different build than the one
+# installed (compared by the SHA-256 published next to the zip). Then:
+#   1. register auto-start for the extension folder (Native Messaging),
+#      so the console starts the bridge by itself from now on;
+#   2. start it once in the background (it leaves after a minute alone).
+# Any failure here leaves the extension update untouched.
 $bridgeDir = Join-Path $env:USERPROFILE "yt-vj-lipsync"
-$bridgeUrl = "https://github.com/KantaKoba/yt-vj-extension/releases/download/lipsync-bridge-latest/ytvj-lipsync-win.zip"
+$bridgeExe = Join-Path $bridgeDir "ytvj-lipsync.exe"
+$bridgeStamp = Join-Path $bridgeDir "build.sha256"
+$bridgeBase = "https://github.com/KantaKoba/yt-vj-extension/releases/download/lipsync-bridge-latest"
 try {
-    Write-Host "Updating the LipSync bridge..."
-    $bridgeZip = Join-Path $env:TEMP "ytvj-lipsync-win.zip"
-    Invoke-WebRequest -Uri $bridgeUrl -OutFile $bridgeZip -UseBasicParsing
-    Get-Process -Name "ytvj-lipsync" -ErrorAction SilentlyContinue | Stop-Process -Force
-    Start-Sleep -Milliseconds 800
-    if (Test-Path $bridgeDir) { Remove-Item $bridgeDir -Recurse -Force }
-    Expand-Archive -Path $bridgeZip -DestinationPath $bridgeDir -Force
-    $bridgeExe = Join-Path $bridgeDir "ytvj-lipsync.exe"
-    Start-Process -FilePath $bridgeExe -ArgumentList "--exit-when-idle" -WindowStyle Hidden
-    Write-Host "LipSync bridge ready: $bridgeDir"
+    $want = $null
+    try {
+        $shaFile = Join-Path $env:TEMP "ytvj-lipsync-win.sha256"
+        Invoke-WebRequest -Uri "$bridgeBase/ytvj-lipsync-win.sha256" -OutFile $shaFile -UseBasicParsing
+        $want = (Get-Content $shaFile -Raw).Trim().ToLower()
+    } catch { $want = $null }
+    $have = $null
+    if ((Test-Path $bridgeExe) -and (Test-Path $bridgeStamp)) { $have = (Get-Content $bridgeStamp -Raw).Trim().ToLower() }
+    if ($want -and $have -eq $want) {
+        Write-Host "LipSync bridge is up to date (no download)."
+    } else {
+        Write-Host "Downloading the LipSync bridge (about 60MB)..."
+        $bridgeZip = Join-Path $env:TEMP "ytvj-lipsync-win.zip"
+        Invoke-WebRequest -Uri "$bridgeBase/ytvj-lipsync-win.zip" -OutFile $bridgeZip -UseBasicParsing
+        $got = (Get-FileHash $bridgeZip -Algorithm SHA256).Hash.ToLower()
+        if ($want -and $got -ne $want) { throw "download incomplete (checksum mismatch); run update.bat again later" }
+        # Extract next to the old one first; swap only when that worked.
+        $bridgeNew = "$bridgeDir.new"
+        if (Test-Path $bridgeNew) { Remove-Item $bridgeNew -Recurse -Force }
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [System.IO.Compression.ZipFile]::ExtractToDirectory($bridgeZip, $bridgeNew)
+        Set-Content -Path (Join-Path $bridgeNew "build.sha256") -Value $got -NoNewline -Encoding ascii
+        Get-Process -Name "ytvj-lipsync" -ErrorAction SilentlyContinue | Stop-Process -Force
+        Start-Sleep -Milliseconds 800
+        # Rename the old one aside (fails whole if a file is still in use,
+        # leaving it intact), put the new one in place, then clean up.
+        $bridgeOld = "$bridgeDir.old"
+        if (Test-Path $bridgeOld) { Remove-Item $bridgeOld -Recurse -Force -ErrorAction SilentlyContinue }
+        if (Test-Path $bridgeDir) { Rename-Item $bridgeDir (Split-Path $bridgeOld -Leaf) }
+        Move-Item $bridgeNew $bridgeDir
+        if (Test-Path $bridgeOld) { Remove-Item $bridgeOld -Recurse -Force -ErrorAction SilentlyContinue }
+        Remove-Item $bridgeZip -Force -ErrorAction SilentlyContinue
+        Write-Host "LipSync bridge installed: $bridgeDir"
+    }
+    & $bridgeExe --register (Join-Path $dest "extension")
+    if ($LASTEXITCODE -ne 0) { Write-Host "Auto-start could not be registered (see the line above)." }
+    if (-not (Get-Process -Name "ytvj-lipsync" -ErrorAction SilentlyContinue)) {
+        Start-Process -FilePath $bridgeExe -ArgumentList "--exit-when-idle" -WindowStyle Hidden
+    }
+    Write-Host "LipSync bridge ready."
 } catch {
     Write-Host "LipSync bridge not updated (optional): $($_.Exception.Message)"
 }

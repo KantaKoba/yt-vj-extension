@@ -1,0 +1,27 @@
+# Checks update-extension.ps1 the way users run it (Windows PowerShell
+# 5.1, which misreads non-ASCII text): it must parse and stay ASCII.
+# There is no PowerShell on the development machine.
+name: updater check
+
+on:
+  push:
+    branches: [main, claude/spec-v2]
+    paths:
+      - "update-extension.ps1"
+      - ".github/workflows/updater-check.yml"
+  workflow_dispatch:
+
+jobs:
+  parse:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Parse and ASCII check
+        shell: powershell
+        run: |
+          $errs = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile("$PWD\update-extension.ps1", [ref]$null, [ref]$errs)
+          if ($errs.Count) { $errs | ForEach-Object { Write-Host $_ }; throw "update-extension.ps1 has parse errors" }
+          $bad = Select-String -Path update-extension.ps1 -Pattern '[^\x00-\x7F]' -CaseSensitive
+          if ($bad) { $bad | ForEach-Object { Write-Host $_ }; throw "update-extension.ps1 must be ASCII only" }
+          Write-Host "update-extension.ps1: parses, ASCII only"
