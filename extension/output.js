@@ -137,7 +137,7 @@ bc.onmessage = e => {
 // Report player state (for the console's output status dot) and duration.
 setInterval(() => {
   decks.forEach(d => {
-    if (d.sync && d.sync.id) bc.postMessage({ t: "pos", deck: d.i, playerState: d.player.playerState, duration: d.player.duration });
+    if (d.sync && d.sync.id) bc.postMessage({ t: "pos", deck: d.i, playerState: ytvjLiveState(d.player), duration: d.player.duration });
   });
 }, 500);
 

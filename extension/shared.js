@@ -72,6 +72,19 @@ function ytvjUpdateChromaFilter(fx, deckIdx) {
 }
 function ytvjFmt(s) { s = Math.max(0, Math.floor(s || 0)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); }
 function ytvjVid(url) { const m = String(url).match(/(?:v=|youtu\.be\/|embed\/|shorts\/)([\w-]{11})/); return m ? m[1] : String(url).trim(); }
+// Player state as the engine, console and output should read it. With
+// the DOM bridge connected it comes from the <video> element itself: the
+// IFrame API's reported state is not reliable once the bridge seeks the
+// element directly (YouTube's embed then reports -1 "unstarted" and stops
+// updating), so it must not drive reloads or status. 1 playing, 2 paused,
+// 3 buffering/seeking, 0 ended; the API value when there is no bridge.
+function ytvjLiveState(player) {
+  const ds = player.domBridge && player.domState;
+  if (!ds) return player.playerState;
+  if (ds.ended) return 0;
+  if (ds.paused) return 2;
+  return ds.seeking || ds.readyState < 3 ? 3 : 1;
+}
 function ytvjEmbedUrl(id, muted) {
   return "https://www.youtube-nocookie.com/embed/" + id +
     "?enablejsapi=1&autoplay=1&controls=0&rel=0&iv_load_policy=3&cc_load_policy=0&modestbranding=1&ytvj=1" +
@@ -485,8 +498,14 @@ function ytvjCreateEngine(opts) {
   setInterval(() => {
     const sd = getSync();
     if (!sd || !sd.id) return;
-    // Watchdog: never-started or long-buffering decks get one reload path.
-    const st = player.playerState;
+    // Startup watchdog: a deck that never starts playing within 8s of
+    // LOAD gets a reload (twice at most). It ends once playback is seen:
+    // before, loadAt was never cleared, so any later seek (a moment of
+    // buffering, or the API's stale -1 after a DOM seek) reloaded the
+    // player. A stall after startup is the DOM watchdog's job (no data
+    // for 8s).
+    const st = ytvjLiveState(player);
+    if (st === 1) loadAt = 0;
     if (!sd.paused && loadAt && Date.now() - loadAt > 8000 && (st === -1 || st === 3 || st === 2 || st === 5)) {
       if (retries < 2) { retries++; reload(); } else loadAt = 0;
       return;

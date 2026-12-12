@@ -291,6 +291,19 @@ let ct50 = 0;
 for (let i = 0; i < 60; i++) { ct50 = await mockCt(); if (ct50 > 25 && ct50 < 35) break; await sleep(100); }
 check("seek bar click seeks to ~50%", ct50 > 25 && ct50 < 35, `ct=${ct50.toFixed(1)}`);
 
+// Seeks must never reload the player. Real YouTube's API reports -1
+// after the bridge seeks the element (mirrored by the mock); the old
+// watchdog read that as "stuck" and reloaded the player on every seek
+// made more than 8s after LOAD (user report: videos would not load /
+// could not be played to the end).
+await page.evaluate(() => { const p = decks[0].player, r = p.reload.bind(p); window.__reloads = 0; p.reload = (...a) => { window.__reloads++; return r(...a); }; });
+for (const t of [20, 40, 50]) { await page.evaluate(t => seekTo(0, t), t); await sleep(700); }
+await sleep(1500);
+const rl = await page.evaluate(() => window.__reloads);
+const apiSt = await frame.evaluate(() => window.__mock.playerState);
+check("seeks do not reload the player (API reports -1 after a DOM seek)", rl === 0 && apiSt === -1, `reloads=${rl} apiState=${apiSt}`);
+check("console reads the live state from the bridge", await page.evaluate(() => typeof ytvjLiveState === "function" && ytvjLiveState(decks[0].player) === 1 && decks[0].outState === 1), await page.evaluate(() => JSON.stringify({ live: typeof ytvjLiveState === "function" ? ytvjLiveState(decks[0].player) : null, out: decks[0].outState })));
+
 // Blend mode via mixer select
 await page.selectOption('[data-blend="0"]', "difference");
 await sleep(200);
