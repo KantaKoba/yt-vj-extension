@@ -558,16 +558,37 @@ def selftest():
     return ok
 
 
-def port_busy(port):
+def port_state(port):
+    """"free", "in-use" (something answers there: a bridge already runs)
+    or "blocked" (cannot listen, yet nobody answers: on Windows the port
+    usually lies in a range reserved by Hyper-V / WSL / Docker, see
+    `netsh interface ipv4 show excludedportrange protocol=tcp`)."""
     import socket
     s = socket.socket()
     try:
         s.bind(("127.0.0.1", port))
-        return False
+        return "free"
     except OSError:
-        return True
+        pass
     finally:
         s.close()
+    c = socket.socket()
+    c.settimeout(1.0)
+    try:
+        c.connect(("127.0.0.1", port))
+        return "in-use"
+    except OSError:
+        return "blocked"
+    finally:
+        c.close()
+
+
+def port_busy(port):
+    return port_state(port) != "free"
+
+
+BLOCKED_HELP = ("Windows does not let programs use port {port} (it is probably in a range reserved by "
+                "Hyper-V / WSL / Docker). Check: netsh interface ipv4 show excludedportrange protocol=tcp")
 
 
 async def main():
@@ -608,15 +629,23 @@ async def main():
         log = open(os.path.join(tools.DATA_DIR, "bridge.log"), "a", encoding="utf-8", buffering=1)
         sys.stdout = sys.stderr = log
         print(f"[lipsync] started by Chrome {time.strftime('%Y-%m-%d %H:%M:%S')}")
-        if port_busy(args.port):
+        st = port_state(args.port)
+        if st == "in-use":
             native.write_msg(pipe_out, {"type": "already"})
             print("[lipsync] a bridge is already running: leaving")
             return
-    elif port_busy(args.port):
+        if st == "blocked":
+            native.write_msg(pipe_out, {"type": "port-blocked", "port": args.port})
+            print("[lipsync] " + BLOCKED_HELP.format(port=args.port))
+            return
+    elif port_state(args.port) != "free":
         # Double-clicked while one already runs (update.bat or Chrome
         # started it): say so instead of failing and closing the window.
-        print(f"[lipsync] the bridge is already running (port {args.port} is in use). Nothing to do.")
-        print("[lipsync] To restart it, end ytvj-lipsync.exe in Task Manager first.")
+        if port_state(args.port) == "in-use":
+            print(f"[lipsync] the bridge is already running (port {args.port} is in use). Nothing to do.")
+            print("[lipsync] To restart it, end ytvj-lipsync.exe in Task Manager first.")
+        else:
+            print("[lipsync] " + BLOCKED_HELP.format(port=args.port))
         pause_if_window()
         return
     elif args.exit_when_idle:

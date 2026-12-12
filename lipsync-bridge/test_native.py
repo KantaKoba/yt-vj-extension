@@ -10,6 +10,8 @@
    folder (and the ids Chrome's profiles use for it), via --register
 6. started hidden by update.bat (--exit-when-idle): logs to a file
 7. double-clicked while one runs: says so and exits cleanly (no crash)
+8. a port Windows will not let us use (bound, nobody answers): Chrome's
+   launch reports `port-blocked` instead of a false `already`
 Run: python -B test_native.py
 """
 import asyncio
@@ -100,6 +102,19 @@ r = subprocess.run([sys.executable, "-B", os.path.join(HERE, "bridge.py"), "--ex
 log6 = os.path.join(DATA, "bridge.log")
 check("hidden start logs to a file and leaves when idle",
       r.returncode == 0 and os.path.exists(log6) and "started by update.bat" in open(log6, encoding="utf-8").read(), f"rc={r.returncode}")
+
+
+# 8. blocked port: held without listening, like a reserved range
+blk = socket.socket(); blk.bind(("127.0.0.1", 0)); port8 = blk.getsockname()[1]
+pb = subprocess.Popen([sys.executable, "-B", os.path.join(HERE, "bridge.py"), f"chrome-extension://{EXT}/", "--port", str(port8)],
+                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+m8 = native.read_msg(pb.stdout)
+try:
+    rc8 = pb.wait(20)
+except subprocess.TimeoutExpired:
+    pb.kill(); rc8 = None
+blk.close()
+check("blocked port reported as such, not as 'already'", m8 == {"type": "port-blocked", "port": port8} and rc8 == 0, f"{m8} rc={rc8}")
 
 
 # 3. Chrome-style launch

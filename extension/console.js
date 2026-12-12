@@ -794,12 +794,15 @@ function lsTryNative() {
   lsBridgeShow("起動中…");
   lsNative.onMessage.addListener(m => {
     if (m && (m.type === "started" || m.type === "already")) { lsNativeState = "running"; setTimeout(lsConnect, 200); }
+    // Windows keeps the port for itself (Hyper-V / WSL reserved range).
+    else if (m && m.type === "port-blocked") { lsNativeState = "missing"; lsBridgeShow(`ポート${m.port}が Windows に予約されていて使えない`); }
   });
   lsNative.onDisconnect.addListener(() => {
     const err = chrome.runtime.lastError && chrome.runtime.lastError.message || "";
     lsNative = null;
     // The reason and this console's id, on hover (for a problem report).
     $("#lsBridgeStatus").title = err ? `${err} / ID ${chrome.runtime.id}` : "";
+    if (lsNativeState === "missing") return;   // reason already shown
     if (/not found|forbidden/i.test(err)) { lsNativeState = "missing"; if (!lsWs) lsBridgeShow("未導入（update.bat を実行）"); }
     else lsNativeState = "";
   });

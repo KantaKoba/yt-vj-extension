@@ -165,6 +165,8 @@ if (-not $started) {
             Write-Host "  in use by: $($p.ProcessName) (PID $($_.OwningProcess)) $cmd"
         }
     } catch { Write-Host "  (could not tell which program holds it)" }
+    Write-Host "If no program is named above, Windows may reserve the port (Hyper-V / WSL / Docker):"
+    Write-Host "  netsh interface ipv4 show excludedportrange protocol=tcp"
     Write-Host "Close the other update window, or use the reload button in the console header."
     Read-Host "Press Enter to exit"
     exit 1
