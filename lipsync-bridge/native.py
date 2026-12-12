@@ -2,9 +2,12 @@
 
 The console calls chrome.runtime.connectNative(HOST_NAME); Chrome then
 runs the registered host (this bridge) with stdin/stdout as the message
-pipe. Registration needs the extension's id, so the bridge registers
-itself the first time a console reaches it over WebSocket (it sends
-`hello` with its id): from then on, opening the console is enough.
+pipe. Registration needs the extension's id. update.bat registers it
+(`--register <extension folder>`): an unpacked extension's id follows
+from its folder, and Chrome's profiles are read for the id they use.
+As a fallback, a console that reaches the bridge over WebSocket sends
+`hello` with its id and is registered too. From then on, opening the
+console is enough.
 
 Windows: the host manifest is written to the data folder and pointed to
 by HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\<name> (no admin
@@ -12,6 +15,7 @@ rights needed). Other systems: the manifest goes to Chrome's per-user
 NativeMessagingHosts folder. YTVJ_NATIVE_DIR overrides that folder and
 skips the registry (tests keep everything inside the project).
 """
+import hashlib
 import json
 import os
 import struct
@@ -78,23 +82,89 @@ def _manifest_dir():
     return os.path.expanduser("~/.config/google-chrome/NativeMessagingHosts")
 
 
-def register(ext_id):
-    """Allow the extension `ext_id` to start this bridge. Keeps origins
+def ext_id_for_path(path, windows=None):
+    """The id Chrome gives an unpacked extension loaded from `path`
+    (Chromium components/crx_file/id_util.cc, GenerateIdForPath): SHA-256
+    of the path as stored (UTF-16LE on Windows, drive letter upper case),
+    first 16 bytes in hex, each hex digit 0-f written as a letter a-p."""
+    windows = os.name == "nt" if windows is None else windows
+    p = path.rstrip("\\/") if len(path) > 3 else path
+    if windows and len(p) >= 2 and p[1] == ":" and "a" <= p[0] <= "z":
+        p = p[0].upper() + p[1:]
+    h = hashlib.sha256(p.encode("utf-16-le" if windows else "utf-8")).hexdigest()[:32]
+    return "".join(chr(ord("a") + int(c, 16)) for c in h)
+
+
+def _same_path(a, b):
+    def n(p):
+        return p.replace("/", "\\").rstrip("\\").lower()
+    return n(a) == n(b)
+
+
+def ids_in_chrome(ext_dir, user_data=None):
+    """Ids under which Chrome profiles have the unpacked extension at
+    `ext_dir` loaded (read from each profile's preferences; nothing is
+    written). Covers a path Chrome stored with a different case."""
+    if user_data is None:
+        base = os.environ.get("LOCALAPPDATA")
+        if not base:
+            return []
+        user_data = os.path.join(base, "Google", "Chrome", "User Data")
+    found = []
+    try:
+        profiles = os.listdir(user_data)
+    except OSError:
+        return []
+    for prof in profiles:
+        for fn in ("Secure Preferences", "Preferences"):
+            try:
+                with open(os.path.join(user_data, prof, fn), encoding="utf-8") as f:
+                    settings = json.load(f).get("extensions", {}).get("settings", {})
+            except (OSError, ValueError, AttributeError):
+                continue
+            for eid, s in settings.items():
+                if isinstance(s, dict) and isinstance(s.get("path"), str) and _same_path(s["path"], ext_dir):
+                    found.append(eid)
+    return list(dict.fromkeys(found))
+
+
+def register_path(ext_dir, user_data=None):
+    """Register the extension installed at `ext_dir` (update.bat knows the
+    folder, not the id): the id Chrome derives from the folder, plus any
+    id Chrome's profiles use for it. Returns the ids registered."""
+    ids = list(dict.fromkeys([ext_id_for_path(ext_dir)] + ids_in_chrome(ext_dir, user_data)))
+    register(*ids)
+    return ids
+
+
+def is_registered(ext_id):
+    try:
+        with open(os.path.join(_manifest_dir(), HOST_NAME + ".json"), encoding="utf-8") as f:
+            return f"chrome-extension://{ext_id}/" in (json.load(f).get("allowed_origins") or [])
+    except (OSError, ValueError):
+        return False
+
+
+def register(*ext_ids):
+    """Allow the extensions `ext_ids` to start this bridge. Keeps origins
     registered before (several consoles / reinstalls). Returns the
     manifest path, or None when nothing changed."""
-    if not ext_id or not all(c in "abcdefghijklmnop" for c in ext_id) or len(ext_id) != 32:
-        raise ValueError("bad extension id")
+    for ext_id in ext_ids:
+        if not ext_id or not all(c in "abcdefghijklmnop" for c in ext_id) or len(ext_id) != 32:
+            raise ValueError("bad extension id")
+    if not ext_ids:
+        raise ValueError("no extension id")
     d = _manifest_dir()
     os.makedirs(d, exist_ok=True)
     path = os.path.join(d, HOST_NAME + ".json")
-    origin = f"chrome-extension://{ext_id}/"
+    new = [f"chrome-extension://{e}/" for e in ext_ids]
     cmd = host_command()
     try:
         with open(path, encoding="utf-8") as f:
             old = json.load(f)
     except (FileNotFoundError, ValueError):
         old = {}
-    origins = list(dict.fromkeys((old.get("allowed_origins") or []) + [origin]))
+    origins = list(dict.fromkeys((old.get("allowed_origins") or []) + new))
     man = {"name": HOST_NAME, "description": "YT-VJ LipSync bridge", "path": cmd,
            "type": "stdio", "allowed_origins": origins}
     changed = man != old

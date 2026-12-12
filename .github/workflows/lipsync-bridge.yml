@@ -3,7 +3,9 @@
 # the result:
 #   - every run: as a workflow artifact (for checking a branch)
 #   - on main (the release channel): as the asset of the release
-#     "lipsync-bridge-latest", which update.bat downloads.
+#     "lipsync-bridge-latest", which update.bat downloads. Every build
+#     on main makes users download it again (about 60MB), so only
+#     changes to the bridge itself trigger it (not its tests).
 name: lipsync-bridge (Windows build)
 
 on:
@@ -11,6 +13,7 @@ on:
     branches: [main, claude/spec-v2]
     paths:
       - "lipsync-bridge/**"
+      - "!lipsync-bridge/test_*.py"
       - ".github/workflows/lipsync-bridge.yml"
   workflow_dispatch:
 
@@ -57,16 +60,29 @@ jobs:
         run: |
           .\dist\ytvj-lipsync\ytvj-lipsync.exe --selftest
           if ($LASTEXITCODE -ne 0) { throw "selftest failed" }
+          # update.bat's registration step, kept inside the runner's temp
+          $env:YTVJ_NATIVE_DIR = "$env:RUNNER_TEMP\nmh-build"
+          .\dist\ytvj-lipsync\ytvj-lipsync.exe --register "$env:RUNNER_TEMP\yt-vj-extension\extension"
+          if ($LASTEXITCODE -ne 0) { throw "register failed" }
+          $m = Get-Content "$env:YTVJ_NATIVE_DIR\com.ytvj.lipsync.json" -Raw | ConvertFrom-Json
+          if (-not $m.allowed_origins.Count) { throw "no origin registered" }
+          Write-Host "registered: $($m.allowed_origins -join ', ') -> $($m.path)"
 
       - name: Package
         run: |
           Copy-Item README.md dist\ytvj-lipsync\
           Compress-Archive -Path dist\ytvj-lipsync\* -DestinationPath ..\ytvj-lipsync-win.zip -Force
+          # update.bat compares this with the installed build and skips the
+          # download when they match.
+          $h = (Get-FileHash ..\ytvj-lipsync-win.zip -Algorithm SHA256).Hash.ToLower()
+          Set-Content -Path ..\ytvj-lipsync-win.sha256 -Value $h -NoNewline -Encoding ascii
 
       - uses: actions/upload-artifact@v5
         with:
           name: ytvj-lipsync-win
-          path: ytvj-lipsync-win.zip
+          path: |
+            ytvj-lipsync-win.zip
+            ytvj-lipsync-win.sha256
 
       - name: Publish (main only)
         if: github.ref == 'refs/heads/main'
@@ -79,3 +95,4 @@ jobs:
             gh release create lipsync-bridge-latest --title "LipSync bridge (latest)" --notes "Windows build of lipsync-bridge. update.bat installs it." --prerelease
           }
           gh release upload lipsync-bridge-latest ytvj-lipsync-win.zip --clobber
+          gh release upload lipsync-bridge-latest ytvj-lipsync-win.sha256 --clobber

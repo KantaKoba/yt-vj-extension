@@ -62,7 +62,7 @@ from pool import Identifier, Pool
 import native
 import tools
 
-BRIDGE_VERSION = "0.4"
+BRIDGE_VERSION = "0.4.1"
 
 SPAN_S = 14.0         # audio kept for feature extraction
 LIVE_S = 12.0         # features handed to the matcher
@@ -421,12 +421,15 @@ class Bridge:
                                       "silent": self.silent_since is not None})
 
     async def hello(self, ws, ext_id):
-        """The console introduced itself: register it for auto-start."""
+        """The console introduced itself: register it for auto-start (a
+        fallback: update.bat registers the installed folder already)."""
         registered, err = False, None
+        known = native.is_registered(ext_id)
         try:
             registered = await asyncio.to_thread(native.register, ext_id) is not None
         except Exception as e:
             err = str(e)
+        print(f"[lipsync] hello from {ext_id}: {'already registered' if known else 'registered now' if registered else 'not registered: ' + str(err)}")
         await ws.send(json.dumps({"type": "bridge-info", "version": BRIDGE_VERSION, "native": self.native,
                                   "frozen": bool(getattr(sys, "frozen", False)), "registered": registered,
                                   "error": err}))
@@ -581,10 +584,20 @@ async def main():
     ap.add_argument("--exit-when-idle", action="store_true",
                     help="quit after a minute without a console (used by update.bat)")
     ap.add_argument("--selftest", action="store_true")
+    ap.add_argument("--register", metavar="EXT_DIR",
+                    help="let the extension installed in EXT_DIR start this bridge (update.bat), then exit")
     is_native = native.is_native_launch(sys.argv)
     args, _ = ap.parse_known_args()   # Chrome adds its own arguments
     if args.selftest:
         sys.exit(0 if selftest() else 1)
+    if args.register:
+        try:
+            ids = native.register_path(os.path.abspath(args.register))
+            print(f"[lipsync] auto-start registered for: {', '.join(ids)}")
+        except Exception as e:
+            print(f"[lipsync] auto-start registration failed: {e}")
+            sys.exit(1)
+        return
     device = int(args.device) if args.device is not None and str(args.device).isdigit() else args.device
 
     pipe_out = None
@@ -599,6 +612,12 @@ async def main():
             native.write_msg(pipe_out, {"type": "already"})
             print("[lipsync] a bridge is already running: leaving")
             return
+    elif args.exit_when_idle:
+        # Started hidden (update.bat): nobody sees the window, so log.
+        os.makedirs(tools.DATA_DIR, exist_ok=True)
+        log = open(os.path.join(tools.DATA_DIR, "bridge.log"), "a", encoding="utf-8", buffering=1)
+        sys.stdout = sys.stderr = log
+        print(f"[lipsync] started by update.bat {time.strftime('%Y-%m-%d %H:%M:%S')}")
 
     if args.list_devices:
         for d in AudioInput.list_devices():

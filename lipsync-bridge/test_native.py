@@ -6,6 +6,9 @@
    console's `hello` registers it, and once the pipe closes and no
    console is left it exits by itself
 4. a second launch while one runs answers `already` and leaves
+5. update.bat's registration: the id Chrome derives from the extension
+   folder (and the ids Chrome's profiles use for it), via --register
+6. started hidden by update.bat (--exit-when-idle): logs to a file
 Run: python -B test_native.py
 """
 import asyncio
@@ -60,6 +63,42 @@ try:
     native.register("not-an-id"); check("bad id rejected", False)
 except ValueError:
     check("bad id rejected", True)
+
+
+# 5. registration from the extension folder (update.bat)
+# Chromium's own test value (id_util_unittest: GenerateId("test")).
+check("id alphabet as Chromium", native.ext_id_for_path("test", windows=False) == "jpignaibiiemhngfjkcpokkamffknabf")
+w = native.ext_id_for_path(r"C:\Users\vj\yt-vj-extension\extension", windows=True)
+import hashlib  # noqa: E402
+want = "".join(chr(97 + int(c, 16)) for c in hashlib.sha256(r"C:\Users\vj\yt-vj-extension\extension".encode("utf-16-le")).hexdigest()[:32])
+check("Windows path hashed as UTF-16, drive letter upper case",
+      w == want and native.ext_id_for_path(r"c:\Users\vj\yt-vj-extension\extension", windows=True) == w
+      and native.ext_id_for_path("C:\\Users\\vj\\yt-vj-extension\\extension\\", windows=True) == w)
+ud = os.path.join(DATA, "User Data")
+EXT3 = "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk"
+for prof, eid, path in (("Default", EXT3, r"C:\USERS\VJ\yt-vj-extension\extension"), ("Profile 1", EXT2, r"C:\elsewhere")):
+    os.makedirs(os.path.join(ud, prof))
+    with open(os.path.join(ud, prof, "Secure Preferences"), "w", encoding="utf-8") as f:
+        json.dump({"extensions": {"settings": {eid: {"path": path, "location": 4}}}}, f)
+open(os.path.join(ud, "Local State"), "w").write("{}")
+check("ids Chrome uses for the folder are found (case-insensitive)",
+      native.ids_in_chrome(r"C:\Users\vj\yt-vj-extension\extension", ud) == [EXT3])
+ext_dir = os.path.join(DATA, "yt-vj-extension", "extension")
+os.makedirs(ext_dir)
+r = subprocess.run([sys.executable, "-B", os.path.join(HERE, "bridge.py"), "--register", ext_dir],
+                   capture_output=True, text=True, timeout=60)
+origins = json.load(open(p, encoding="utf-8"))["allowed_origins"]
+check("--register adds the folder's id and exits", r.returncode == 0 and f"chrome-extension://{native.ext_id_for_path(ext_dir)}/" in origins
+      and f"chrome-extension://{EXT}/" in origins, (r.stdout + r.stderr).strip()[-200:])
+check("is_registered", native.is_registered(native.ext_id_for_path(ext_dir)) and not native.is_registered("lllllllllllllllllllllllllllllll"))
+
+# 6. started hidden by update.bat
+port6 = free_port()
+r = subprocess.run([sys.executable, "-B", os.path.join(HERE, "bridge.py"), "--exit-when-idle", "--port", str(port6)],
+                   capture_output=True, text=True, timeout=60, env=dict(os.environ, YTVJ_IDLE_EXIT_S="2"))
+log6 = os.path.join(DATA, "bridge.log")
+check("hidden start logs to a file and leaves when idle",
+      r.returncode == 0 and os.path.exists(log6) and "started by update.bat" in open(log6, encoding="utf-8").read(), f"rc={r.returncode}")
 
 
 # 3. Chrome-style launch
