@@ -763,10 +763,12 @@ async function lsFindPort() {
 async function lsConnect() {
   if (lsWs || lsFinding) return;
   lsFinding = true;
-  const port = lsPort || await lsFindPort();
+  const found = lsPort ? null : await lsFindPort();
   lsFinding = false;
+  // Chrome's launch may have told the port while the ports were asked.
+  const port = lsPort || found;
   if (lsWs || !port) return;
-  try { lsWs = new WebSocket(`ws://127.0.0.1:${port}`); } catch (e) { lsWs = null; return; }
+  try { lsWs = new WebSocket(`ws://127.0.0.1:${port}`); lsWs._port = port; } catch (e) { lsWs = null; return; }
   lsWs.onopen = () => {
     lsSetDot("on");
     $("#poolDrawer").classList.add("online");
@@ -794,8 +796,12 @@ async function lsConnect() {
   };
   lsWs.onclose = () => {
     const was = lsWs;
-    lsWs = null; lsPort = null; lsSetDot("off"); lsShowState(); $("#poolDrawer").classList.remove("online"); detectShow({ id: null });
-    if (lsNativeState !== "missing") lsBridgeShow("未接続");
+    lsWs = null; lsSetDot("off");
+    // Forget the port only when a bridge was really there and went away
+    // (a failed try must not drop the port Chrome's launch told).
+    if (was && was._opened) lsPort = null;
+    lsShowState(); $("#poolDrawer").classList.remove("online"); detectShow({ id: null });
+    if (lsNativeState !== "missing") lsBridgeShow(`未接続（ポート${was && was._port}）`);
     // A bridge that went away (closed, crashed) is started again.
     if (was && was._opened) setTimeout(lsTryNative, 1500);
   };
@@ -816,7 +822,12 @@ function lsTryNative() {
   lsNativeState = "starting";
   lsBridgeShow("起動中…");
   lsNative.onMessage.addListener(m => {
-    if (m && (m.type === "started" || m.type === "already")) { lsNativeState = "running"; if (m.port) lsPort = m.port; setTimeout(lsConnect, 200); }
+    if (m && (m.type === "started" || m.type === "already")) {
+      lsNativeState = "running";
+      if (m.port) lsPort = m.port;
+      lsBridgeShow(`起動した（ポート${m.port || "?"}）→ 接続中…`);
+      setTimeout(lsConnect, 200);
+    }
     // Every port is held by other programs (or reserved by Windows).
     else if (m && m.type === "port-blocked") { lsNativeState = "missing"; lsBridgeShow(`ポート${(m.ports || [m.port]).join("/")}が他のプログラムに使われていて起動できない`); }
   });
