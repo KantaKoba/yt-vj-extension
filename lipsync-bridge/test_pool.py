@@ -23,7 +23,7 @@ os.makedirs(TMP, exist_ok=True)
 os.environ["YTVJ_LIPSYNC_CACHE"] = tempfile.mkdtemp(prefix="lipsync-pool-", dir=TMP)
 
 from features import extract, last_frame_lag, SR  # noqa: E402
-from pool import Identifier, Index, Pool  # noqa: E402
+from pool import Identifier, Index, Pool, id_features  # noqa: E402
 import tools  # noqa: E402
 from test_matcher import make_ref_audio, dj_stream  # noqa: E402
 
@@ -83,14 +83,16 @@ def scenario_switch(songs, ident):
 
 def scenario_scale():
     rng = np.random.default_rng(3)
-    refs = {f"x{k:010d}": rng.standard_normal((240 * 100, 24)).astype(np.float32) for k in range(300)}
+    refs = {f"x{k:010d}": id_features(rng.standard_normal((240 * 100, 24)).astype(np.float32)) for k in range(500)}
     t0 = time.perf_counter()
     idx = Index(refs)
     t1 = time.perf_counter()
     live = rng.standard_normal((1000, 24)).astype(np.float32)
     idx.scan(live)
     t2 = time.perf_counter()
-    print(f"  300 songs x 4min: build {t1 - t0:.2f}s, scan {t2 - t1:.2f}s")
+    mb = (sum(c.nbytes for c in refs.values()) + sum(b[2].nbytes for b in idx.blocks)) / 1e6
+    print(f"  500 songs x 4min: build {t1 - t0:.2f}s, scan {t2 - t1:.2f}s, memory {mb:.0f}MB")
+    assert mb < 250
     assert t2 - t1 < 1.5
 
 
@@ -120,7 +122,7 @@ def main():
         ("identify a pool song at x1.04", scenario_identify, (songs, ident)),
         ("unrelated audio", scenario_unrelated, (ident,)),
         ("DJ switches songs", scenario_switch, (songs, ident)),
-        ("scale: 300-song pool", scenario_scale, ()),
+        ("scale: 500-song pool", scenario_scale, ()),
         ("pool list and playlist parsing", scenario_pool_list, ()),
     ]:
         print(name)

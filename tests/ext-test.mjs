@@ -785,6 +785,9 @@ if (await page.evaluate(() => !!document.querySelector("#poolSync"))) {
   await sleep(300);
 }
 check("'match the file' sends pool-set, 'add' sends pool-add", bridgeIn.some(m => m.type === "pool-set" && m.items.map(x => x.id).join() === "aaaaaaaaaaa,jjjjjjjjjjj") && bridgeIn.some(m => m.type === "pool-add" && m.items.length === 2));
+bridgeSend({ type: "pool", items: [{ id: "aaaaaaaaaaa", title: "Song A", state: "ready" }, { id: "kkkkkkkkkkk", title: "Song K", state: "pending", code: "rate" }], done: 1, total: 2, ready: 1, paused: 540 });
+await sleep(200);
+check("YouTube rate limit shown as a pause that resumes", await page.evaluate(() => (document.querySelector("#poolProgress")?.textContent || "").includes("あと9分") && [...document.querySelectorAll("#poolList .st")].some(e => e.textContent.includes("自動で再試行"))));
 bridgeSend({ type: "pool-error", code: "unavailable", msg: "x" });
 await sleep(150);
 check("playlist error shown", await page.evaluate(() => document.querySelector("#poolMsg")?.textContent.includes("取得できない")));

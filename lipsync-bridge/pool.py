@@ -54,14 +54,20 @@ def _resample(f, rate):
     return (f[lo] * (1 - w) + f[hi] * w).astype(np.float32)
 
 
+def id_features(feats):
+    """What the identifier keeps per song: coarse and normalised (about
+    0.14MB for 4 minutes, against 2.3MB for the full features)."""
+    return znorm(id_coarse(np.asarray(feats, dtype=np.float32)))
+
+
 class Index:
-    """Immutable search structure over the analysed pool songs."""
+    """Immutable search structure over the analysed pool songs; `refs`
+    maps ids to id_features()."""
     def __init__(self, refs):
         self.ids = []
         parts, starts = [], []
         pos = 0
-        for vid, feats in refs.items():
-            c = znorm(id_coarse(feats))
+        for vid, c in refs.items():
             if len(c) < 4 * ID_FPS:
                 continue
             self.ids.append(vid)
@@ -135,8 +141,12 @@ class Identifier:
         self.last_seen = 0.0
 
     def set_ref(self, vid, feats):
+        """Keep only the coarse form: the full features of hundreds of
+        songs would take a gigabyte; the matcher loads one from the cache
+        when LipSync follows it."""
+        c = id_features(feats)
         with self.lock:
-            self.refs[vid] = feats
+            self.refs[vid] = c
             self.dirty = True
 
     def drop(self, vid):
@@ -239,8 +249,9 @@ class Pool:
             tools.POOL_KEEP.discard(vid)
             self.save()
 
-    def summary(self):
+    def summary(self, paused_s=0):
         items = [{"id": k, "title": v["title"], "state": v["state"], "code": v["code"]} for k, v in self.items.items()]
         done = sum(1 for v in self.items.values() if v["state"] in ("ready", "error"))
         return {"type": "pool", "items": items, "done": done, "total": len(items),
-                "ready": sum(1 for v in self.items.values() if v["state"] == "ready")}
+                "ready": sum(1 for v in self.items.values() if v["state"] == "ready"),
+                "paused": int(paused_s)}

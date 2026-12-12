@@ -96,7 +96,7 @@ CACHE_MAX_BYTES = 800 * 1024 * 1024
 
 
 class RefError(Exception):
-    """Reference fetch failed. code: age | unavailable | ytdlp | runtime | other."""
+    """Reference fetch failed. code: age | unavailable | ytdlp | runtime | rate | other."""
     def __init__(self, code, msg):
         super().__init__(msg)
         self.code = code
@@ -174,8 +174,16 @@ def features_from_file(path):
     return extract(decode_to_16k_mono(path))
 
 
+def is_cached(video_id):
+    return os.path.exists(cache_path(video_id))
+
+
 def classify_ytdlp_error(stderr):
     s = (stderr or "").lower()
+    # YouTube throttling a burst of fetches (a pool of hundreds): not the
+    # video's fault; the pool worker waits and tries again.
+    if "not a bot" in s or "http error 429" in s or "too many requests" in s or "rate-limit" in s or "rate limit" in s:
+        return "rate"
     if "confirm your age" in s or "age-restricted" in s or "inappropriate for some users" in s:
         return "age"
     if "video unavailable" in s or "private video" in s or "has been removed" in s or "not available in your country" in s:

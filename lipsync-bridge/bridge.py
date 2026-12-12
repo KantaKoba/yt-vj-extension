@@ -68,6 +68,8 @@ SPAN_S = 14.0         # audio kept for feature extraction
 LIVE_S = 12.0         # features handed to the matcher
 TICK_S = 0.2          # matcher update interval
 DETECT_S = 1.0        # pool identification interval
+POOL_FETCH_GAP_S = 2.0      # between two real downloads of the pool
+POOL_RATE_WAIT_S = 600.0    # YouTube rate limit: wait this long
 SILENCE_RMS = 0.004   # below this (about -48 dBFS) the DJ counts as silent
 QUIET_DB = -45.0      # warn: input level too low for matching
 IDLE_EXIT_S = float(os.environ.get("YTVJ_IDLE_EXIT_S", 60))  # auto-started: quit after this long alone
@@ -136,7 +138,11 @@ class Bridge:
         self.loop = None
         self.matcher = None
         self.video_id = None
-        self.refs = {}             # id -> {"state", "feats", "code", "msg"}
+        # id -> {"state", "code", "msg"}; features stay in the disk cache
+        # (only the identifier's coarse copy is in memory), except a
+        # simulated reference, which carries "feats".
+        self.refs = {}
+        self.pool_pause_until = 0.0
         self.samples = np.zeros(0, dtype=np.float32)
         self.samples_t = None      # capture time of the newest sample
         self.level_db = -120.0
@@ -211,8 +217,9 @@ class Bridge:
         await self.broadcast({"type": "ref", "id": video_id, "state": "loading"})
         try:
             feats = await asyncio.to_thread(tools.fetch_reference, video_id)
-            self.refs[video_id] = {"state": "ready", "feats": feats}
+            self.refs[video_id] = {"state": "ready"}
             self.ident.set_ref(video_id, feats)
+            del feats
             await self.broadcast({"type": "ref", "id": video_id, "state": "ready"})
         except tools.RefError as e:
             self.refs[video_id] = {"state": "error", "code": e.code, "msg": str(e)}
@@ -221,23 +228,32 @@ class Bridge:
             self.refs[video_id] = {"state": "error", "code": "other", "msg": str(e)}
             await self.broadcast({"type": "ref", "id": video_id, "state": "error", "code": "other", "msg": str(e)[-200:]})
         if video_id == self.video_id:
-            self._arm()
+            await self._arm()
 
-    def _arm(self):
-        r = self.refs.get(self.video_id)
-        if r and r["state"] == "ready":
-            self.matcher = Matcher(r["feats"].astype(np.float32))
-            # The pool identifier may already know where we are.
-            cur = self.ident.current
-            if cur and cur["id"] == self.video_id and time.monotonic() - cur["t"] < 5.0:
-                self.matcher.seed(cur["pos"], cur["rate"], cur["t"], cur["score"])
-        else:
-            self.matcher = None
+    async def _arm(self):
+        vid = self.video_id
+        r = self.refs.get(vid)
+        self.matcher = None
         self.last_clock = None
+        if not (r and r["state"] == "ready"):
+            return
+        feats = r.get("feats")
+        if feats is None:  # from the disk cache (a few ms)
+            try:
+                feats = await asyncio.to_thread(tools.fetch_reference, vid)
+            except Exception:
+                return
+        if vid != self.video_id:
+            return  # another video was chosen meanwhile
+        self.matcher = Matcher(np.asarray(feats, dtype=np.float32))
+        # The pool identifier may already know where we are.
+        cur = self.ident.current
+        if cur and cur["id"] == vid and time.monotonic() - cur["t"] < 5.0:
+            self.matcher.seed(cur["pos"], cur["rate"], cur["t"], cur["score"])
 
     async def set_video(self, video_id):
         self.video_id = video_id
-        self._arm()
+        await self._arm()
         await self.load_ref(video_id)
 
     def relock(self):
@@ -250,7 +266,7 @@ class Bridge:
         if not force and now - self._pool_sent < 1.0:
             return
         self._pool_sent = now
-        msg = self.pool.summary()
+        msg = self.pool.summary(max(0.0, self.pool_pause_until - time.monotonic()))
         if ws is not None:
             await ws.send(json.dumps(msg))
         else:
@@ -279,19 +295,33 @@ class Bridge:
             if not pending:
                 await asyncio.sleep(0.5)
                 continue
+            if time.monotonic() < self.pool_pause_until:
+                await asyncio.sleep(1)
+                continue
             vid = pending[0]
             item = self.pool.items[vid]
             item["state"] = "loading"
             await self.send_pool(force=False)
+            fetched = not tools.is_cached(vid)
             try:
                 feats = await asyncio.to_thread(tools.fetch_reference, vid)
                 item["state"], item["code"] = "ready", None
-                self.refs[vid] = {"state": "ready", "feats": feats}
+                self.refs[vid] = {"state": "ready"}
                 self.ident.set_ref(vid, feats)
+                del feats
             except tools.RefError as e:
-                item["state"], item["code"] = "error", e.code
+                if e.code == "rate":
+                    # YouTube is throttling the burst: wait, then go on
+                    # with this same song (not a failure of the song).
+                    item["state"], item["code"] = "pending", "rate"
+                    self.pool_pause_until = time.monotonic() + POOL_RATE_WAIT_S
+                    print(f"[lipsync] YouTube rate limit: pausing pool analysis for {POOL_RATE_WAIT_S:.0f}s")
+                else:
+                    item["state"], item["code"] = "error", e.code
             except Exception:
                 item["state"], item["code"] = "error", "other"
+            if fetched:
+                await asyncio.sleep(POOL_FETCH_GAP_S)  # pace real downloads
             await self.send_pool(force=not any(v["state"] == "pending" for v in self.pool.items.values()))
 
     async def detect_loop(self):
@@ -481,7 +511,7 @@ async def run_simulate(bridge, ref_path, offset, rate, video_id="simtest"):
     bridge.refs[video_id] = {"state": "ready", "feats": feats}
     if bridge.video_id in (None, video_id):
         bridge.video_id = video_id
-        bridge._arm()
+        await bridge._arm()
     await bridge.broadcast({"type": "ref", "id": video_id, "state": "ready"})
     ref_audio = await asyncio.to_thread(tools.decode_to_16k_mono, ref_path)
     print(f"[lipsync] simulate: offset={offset}s rate={rate} ref={len(ref_audio)/SR:.1f}s")

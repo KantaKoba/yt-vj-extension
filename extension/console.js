@@ -803,7 +803,7 @@ function lsTryNative() {
   });
 }
 setTimeout(() => { if (!lsWs || lsWs.readyState !== 1) lsTryNative(); }, 1500);
-const LS_REF_ERR = { age: "年齢制限で取得できない", unavailable: "動画を取得できない", ytdlp: "yt-dlp を更新して", runtime: "Deno（JS実行環境）が必要", other: "取得失敗" };
+const LS_REF_ERR = { age: "年齢制限で取得できない", unavailable: "動画を取得できない", ytdlp: "yt-dlp を更新して", runtime: "Deno（JS実行環境）が必要", rate: "YouTube の制限（自動で再試行）", other: "取得失敗" };
 // Deck line: what the LIPSYNC deck is doing, in words.
 function lsShowState() {
   decks.forEach((d, i) => {
@@ -941,7 +941,8 @@ const POOL_STATE = { ready: "解析済み", loading: "解析中…", pending: "�
 function poolShow(m) {
   poolItems = m.items || [];
   setTxt($("#poolCount"), `${m.ready || 0}/${m.total || 0}`);
-  setTxt($("#poolProgress"), m.total ? `解析 ${m.done}/${m.total}（使える曲 ${m.ready}）` : "まだ空です");
+  setTxt($("#poolProgress"), (m.total ? `解析 ${m.done}/${m.total}（使える曲 ${m.ready}）` : "まだ空です")
+    + (m.paused > 0 ? ` · YouTube の制限で一時停止中（あと${Math.ceil(m.paused / 60)}分、自動で再開）` : ""));
   const box = $("#poolList");
   box.innerHTML = "";
   poolItems.forEach(it => {
@@ -952,7 +953,7 @@ function poolShow(m) {
     div.querySelector(".thumb").src = "https://i.ytimg.com/vi/" + encodeURIComponent(it.id) + "/mqdefault.jpg";
     div.querySelector(".t").textContent = it.title || it.id;
     const st = div.querySelector(".st");
-    st.textContent = (POOL_STATE[it.state] || it.state) + (it.state === "error" && it.code ? "：" + (LS_REF_ERR[it.code] || it.code) : "");
+    st.textContent = (POOL_STATE[it.state] || it.state) + (it.code && (it.state === "error" || it.code === "rate") ? "：" + (LS_REF_ERR[it.code] || it.code) : "");
     st.classList.add(it.state);
     div.querySelector("[data-rm]").onclick = () => lsSend({ type: "pool-remove", id: it.id });
     box.appendChild(div);
