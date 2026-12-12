@@ -100,7 +100,10 @@
       pos: video.currentTime, paused: video.paused,
       readyState: video.readyState, duration: video.duration || 0,
       seeking: !!video.seeking, rate: video.playbackRate,
-      muted: !!video.muted, volume: video.volume, ended: !!video.ended, plan, seekSeq, landedSeq
+      muted: !!video.muted, volume: video.volume, ended: !!video.ended, plan, seekSeq, landedSeq,
+      // An ad plays in the same <video>: its duration and its ending are
+      // not the video's, and the console must ignore them.
+      ad: adShowing()
     }, extra || {}), "*");
   }
   // Frame snapshot for the parent's freeze cover. Captured here, in

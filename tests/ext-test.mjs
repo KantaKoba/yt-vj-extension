@@ -275,6 +275,34 @@ const er1 = [];
 for (let k = 0; k < 3; k++) er1.push(await endRestart(0));
 check("video restarts at end (clock and player, 3 in a row)", er1.every(endOk), JSON.stringify(er1));
 
+// v6.11 report: a skip past ~80% went back to 0:00. The deck may only
+// restart when the video really is at its end. Reproduced with reports
+// injected from the embed (as the bridge would send them):
+// The bridge reports ~10 times a second, so a fake report is repeated
+// every 20ms for `ms` to be the one the console acts on.
+const fakeState = (extra, ms = 700) => frame.evaluate(([x, ms]) => new Promise(res => {
+  const v = document.querySelector("video");
+  const send = () => window.parent.postMessage(Object.assign({ ytvjDom: 1, type: "state", pos: v.currentTime, paused: false, readyState: 4, duration: v.duration, seeking: false, rate: 1, muted: false, volume: 1, ended: false, ad: false }, x), "*");
+  const iv = setInterval(send, 20); send();
+  setTimeout(() => { clearInterval(iv); res(); }, ms);
+}), [extra, ms]);
+// (a) an "ended" report mid-video (a short element duration, an ad end)
+await page.evaluate(() => seekTo(0, 20)); await sleep(800);
+await fakeState({ ended: true }); await sleep(300);
+let expNow = await page.evaluate(() => ytvjExpected(decks[0].sync, Date.now()));
+check("a stray 'ended' mid-video does not send the deck to 0:00", expNow > 19, `exp=${expNow.toFixed(2)}`);
+// (b) a wrong short duration (e.g. an ad's) and a skip past it
+await page.evaluate(() => { decks[0].sync.duration = 30; seekTo(0, 45); }); await sleep(1200);
+const durFix = await page.evaluate(() => ({ exp: ytvjExpected(decks[0].sync, Date.now()), dur: decks[0].sync.duration }));
+check("a short stored duration is corrected, the skip is kept", durFix.exp > 44.5 && durFix.exp < 48 && durFix.dur > 55, JSON.stringify(durFix));
+// (c) an ad's duration never becomes the video's
+const adRun = fakeState({ ad: true, duration: 15 }, 900);
+await sleep(500);
+const pdur = await page.evaluate(() => ({ player: decks[0].player.duration, sync: decks[0].sync.duration }));
+await adRun;
+check("an ad's duration is ignored", pdur.player > 55 && pdur.sync > 55, JSON.stringify(pdur));
+await sleep(300);
+
 // Seek bar click to ~50% (wait for duration first: a click before the
 // duration lands seeks to 0)
 await page.waitForFunction(() => decks[0].sync.duration > 0, null, { timeout: 10000 });

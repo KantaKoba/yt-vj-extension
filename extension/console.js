@@ -52,7 +52,9 @@ bc.onmessage = e => {
   if (m.t === "pos" && decks[m.deck]) {
     const d = decks[m.deck];
     d.outState = m.playerState; d._outAt = Date.now();
-    if (m.duration > 0 && d.sync && !d.sync.duration) { d.sync.duration = m.duration; sendStateSoon(); }
+    // Fallback only: the console's own monitor is the source of the
+    // duration (see setDuration); the output fills it if still unknown.
+    if (m.duration > 0 && d.sync && !d.sync.duration) setDuration(d, m.duration);
     const dot = d.el.querySelector(".outDot");
     if (dot) {
       const paused = d.sync && d.sync.paused;
@@ -187,10 +189,14 @@ function makeDeck(i) {
     onPvFrame: (data, cap) => {
       ytvjSnapSource(data, img => { d._pvImg = ytvjSnapReplace(d._pvImg, img); d._pvAt = Date.now(); d._pvCap = cap || d._pvAt; d._pvN = (d._pvN || 0) + 1; schedulePvDraw(); });
     },
-    // Player reports its video ended: restart from the beginning. Only
-    // a fallback for an unknown duration; restartAtEnd() normally acts
-    // first on the shared clock, so skip if it already did.
-    onEnded: () => { if (ytvjExpected(d.sync, Date.now()) > 1) { rebase(d, { currentTime: 0 }); sendState(); } }
+    // Player reports its video ended: restart from the beginning. A
+    // fallback (restartAtEnd normally acts first), and only when the
+    // clock itself is near its end: an "ended" from a short or wrong
+    // element duration mid-video must not throw the deck to 0:00.
+    onEnded: () => {
+      const exp = ytvjExpected(d.sync, Date.now()), dur = d.sync.duration || 0;
+      if (exp > 1 && (!dur || exp >= dur - 2)) restartDeck(d, "ended", exp);
+    }
   });
   d.player.onTrace = btr => { const tr = d._seekTrace; if (tr && !tr.bridge) { tr.bridge = btr; seekTraceMaybeDone(d); } };
   d.progEl = el.querySelector(".progress"); d.progFill = el.querySelector(".progress-fill"); d.timeEl = el.querySelector(".time");
@@ -610,13 +616,16 @@ function ejectDeck(i) {
 // extrapolation clamps and the progress bar is right in both windows.
 setInterval(() => {
   decks.forEach(d => {
-    if (d.sync.id && !d.sync.duration && d.player.duration > 0) { d.sync.duration = d.player.duration; sendStateSoon(); }
+    // The monitor element's duration (never an ad's) is the truth: it
+    // also corrects a value taken earlier (an ad, or a provisional one),
+    // instead of keeping the first value for good.
+    if (d.sync.id && d.player.duration > 1 && Math.abs(d.player.duration - (d.sync.duration || 0)) > 0.5) setDuration(d, d.player.duration);
     // Live diagnostics: player state as the bridge sees it. Lets the
     // user report exact values (muted? volume? buffering?) after a
     // skip instead of describing symptoms from memory.
     if (d.sync.id && d.player.domState) {
       const ds = d.player.domState;
-      d.statusEl.textContent = `rs${ds.readyState} ${ds.seeking ? "seek中" : ds.paused ? "停止" : "再生"} muted:${ds.muted ? "YES" : "no"} vol:${Number(ds.volume).toFixed(2)} 着地:${d._lastSeekMs || "-"}ms${d._seekTraceLine ? " | " + d._seekTraceLine : ""}`;
+      d.statusEl.textContent = `rs${ds.readyState} ${ds.seeking ? "seek中" : ds.paused ? "停止" : "再生"}${ds.ad ? " 広告中" : ""} muted:${ds.muted ? "YES" : "no"} vol:${Number(ds.volume).toFixed(2)} 着地:${d._lastSeekMs || "-"}ms 長さ:${(d.sync.duration || 0).toFixed(1)}${d._lastRestart ? " 頭戻し:" + d._lastRestart : ""}${d._seekTraceLine ? " | " + d._seekTraceLine : ""}`;
     }
   });
 }, 500);
@@ -632,11 +641,32 @@ setInterval(() => {
 // used to call play() on the ended video, restarting it locally before
 // the report went out, and the clock then stayed at the end while the
 // players ran from 0 (seen as "Deck 3 does not loop").
+// The clock alone is not enough: a wrong (short) duration would send the
+// deck to 0:00 mid-video (user report on v6.11: a skip past ~80% went
+// back to the start). So the monitor must agree it is at the end (or be
+// silent for 3s, in case it is stuck).
 function restartAtEnd(d) {
   const s = d.sync;
-  if (!s.id || s.paused || !(s.duration > 1)) return;
-  if (ytvjExpected(s, Date.now()) >= s.duration - 0.03) { rebase(d, { currentTime: 0 }); sendState(); }
+  if (!s.id || s.paused || !(s.duration > 1)) { d._atEndSince = 0; return; }
+  const exp = ytvjExpected(s, Date.now());
+  if (exp < s.duration - 0.03) { d._atEndSince = 0; return; }
+  const ds = d.player.domBridge && d.player.domState;
+  // The element knows the video is longer: the stored duration was
+  // wrong. Fix it and keep playing instead of restarting.
+  if (ds && !ds.ad && ds.duration > s.duration + 0.5) { setDuration(d, ds.duration); d._atEndSince = 0; return; }
+  if (!d._atEndSince) d._atEndSince = Date.now();
+  const monitorAtEnd = !ds || ds.ad ? true : ds.ended || ds.pos >= s.duration - 1.0;
+  if (monitorAtEnd || Date.now() - d._atEndSince > 3000) restartDeck(d, monitorAtEnd ? "end" : "end-timeout", exp);
 }
+function restartDeck(d, why, exp) {
+  const ds = d.player.domState;
+  // Kept for the 診断 line: why the deck went back to 0:00.
+  d._lastRestart = `${why} ${exp.toFixed(1)}/${(d.sync.duration || 0).toFixed(1)} el:${ds ? Number(ds.pos).toFixed(1) + "/" + Number(ds.duration).toFixed(1) + (ds.ad ? " ad" : "") : "-"}`;
+  d._atEndSince = 0;
+  rebase(d, { currentTime: 0 });
+  sendState();
+}
+function setDuration(d, dur) { d.sync.duration = dur; sendStateSoon(); }
 setInterval(() => decks.forEach(restartAtEnd), 250);
 (function beatLoop() {
   decks.forEach(d => {

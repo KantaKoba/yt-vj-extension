@@ -21,10 +21,18 @@ await page.waitForSelector(".deck");
 await page.evaluate(() => { const p = decks[0].player, r = p.reload.bind(p); window.__reloads = []; p.reload = (...a) => { window.__reloads.push(+(performance.now() / 1000).toFixed(1)); return r(...a); }; });
 await page.fill('.deck input[type="text"]', VIDEO);
 await page.click(".deck .loadbtn");
-const snap = () => page.evaluate(() => {
+// Inside the embed: ad flag and the element's own duration.
+const inner = async () => {
+  try {
+    const f = page.frames().find(fr => fr.url().includes("/embed/"));
+    return f ? await f.evaluate(() => { const v = document.querySelector("video"); const pl = document.querySelector(".html5-video-player"); return { ad: !!(pl && pl.classList.contains("ad-showing")), vdur: v ? +(v.duration || 0).toFixed(2) : null }; }) : null;
+  } catch (e) { return null; }
+};
+const snapBase = () => page.evaluate(() => {
   const d = decks[0], ds = d.player.domState || {};
   return { t: +(performance.now() / 1000).toFixed(1), st: d.player.playerState, bridge: !!d.player.domBridge, syncDur: d.sync.duration, plDur: +(d.player.duration || 0).toFixed(2), dsDur: ds.duration, dsPos: ds.pos != null ? +ds.pos.toFixed(2) : null, exp: +ytvjExpected(d.sync, Date.now()).toFixed(2), rs: ds.readyState, paused: ds.paused, ended: ds.ended, status: d.statusEl.textContent.slice(0, 40), time: d.timeEl.textContent, reloads: window.__reloads.join(",") };
 });
+const snap = async () => Object.assign(await snapBase(), { inner: await inner() });
 for (let k = 0; k < 8; k++) { console.log(JSON.stringify(await snap())); await sleep(1500); }
 // Seek bar near the end (95%).
 const FRAC = +(process.env.FRAC || 0.92);

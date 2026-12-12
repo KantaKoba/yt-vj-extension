@@ -135,7 +135,7 @@ function ytvjCreatePlayer(iframe, onStateChange) {
         p.dom = true;
         p.domState = data;
         p.ct = data.pos; p.ctWall = performance.now();
-        if (data.duration > 0) p.duration = data.duration;
+        if (data.duration > 0 && !data.ad) p.duration = data.duration;
         p.rate = data.rate || p.rate;
         if (p.onDomState) p.onDomState(data);
       }
@@ -297,7 +297,7 @@ function ytvjCreateEngine(opts) {
       // End of video: notify once per ending (console restarts the
       // shared clock at 0; the latch clears when position leaves the
       // end zone).
-      if (ds && ds.ended && !sd.paused && !endedLatch) { endedLatch = true; if (onEnded) onEnded(sd); }
+      if (ds && ds.ended && !ds.ad && !sd.paused && !endedLatch) { endedLatch = true; if (onEnded) onEnded(sd); }
       if (ds && !ds.ended) endedLatch = false;
       if (sd.paused) {
         applyAudio(sd);
