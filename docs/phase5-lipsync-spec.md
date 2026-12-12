@@ -110,3 +110,66 @@ Python も yt-dlp も使わず、コンソールの中で完結させる。
 - **Q2**: 参照音声は R1（手持ちファイル）を主、R2（MV の音から学習）を補助にしてよいか。yt-dlp の経路は削除してよいか。
 - **Q3**: DJ 音をどう PC に入れるか。rekordbox と Chrome が同じ PC なら、VB-Cable などの仮想ケーブルか、ステレオミキサー（MV の音が混ざらない設定が必要）。手元の環境に合わせて手順書を書く。
 - **Q4**: 実際の音での確認（配線と原曲の再生）を、どこかのタイミングでお願いできるか。
+
+---
+
+## 7. 規約の確認（2026-12-12 追記。ユーザーの質問「LipSync を取り込むのは規約的に OK か」）
+
+一次資料の原文を確認した（法的な助言ではなく、条文の読み取り）。
+- YouTube 利用規約（英語版、2023-06-01）の「Permissions and Restrictions」
+- YouTube API サービス デベロッパー ポリシー
+- YouTube API サービス利用規約
+
+### 7.1 関係する条文（原文）
+- 利用規約 1: "You are not allowed to: access, reproduce, **download**, distribute, … alter, modify or otherwise use any part of the Service or any Content except: (a) as expressly authorized by the Service; or (b) with prior written permission from YouTube…"
+- 利用規約 3: 自動化された手段（ロボット、スクレイパー）でのアクセスの禁止。
+- 利用規約 9: "use the Service to view or listen to Content other than for personal, non-commercial use (for example, you may not **publicly screen videos** or stream music from the Service)"
+- デベロッパー ポリシー I-6: "modify, build upon, or block any portion or functionality of a YouTube player"
+- デベロッパー ポリシー I-7: "**separate, isolate, or modify the audio or video components** of any YouTube audiovisual content made available as part of, or in connection with, YouTube API Services"
+- デベロッパー ポリシー I-21: "situate the YouTube player in a nested or hierarchical iframe lineage to circumvent YouTube policies or otherwise **obfuscate the source of use**"
+- デベロッパー ポリシー E-1: "download, import, backup, **cache, or store copies** of YouTube audiovisual content without YouTube's prior written approval"
+- 適用範囲: デベロッパー ポリシーは「API Client」（YouTube API サービスを使うソフト）が対象。埋め込みプレイヤー（IFrame Player API）を使う本拡張が API Client に当たるかは、文書に明記が無い。当たる前提で読むのが安全。
+
+### 7.2 LipSync の方式ごとの判定
+| 方式 | 関係する条文 | 判定 |
+|---|---|---|
+| yt-dlp で MV の音声をダウンロード（現行の Python ブリッジ、発想元も同じ） | 規約 1（download）、ポリシー E-1（cache/store） | **NG**（すぐ消しても、ダウンロードの時点で該当する） |
+| R2: デッキで流れている MV の音を埋め込みの中で解析 | ポリシー I-7（音声成分の分離）、I-6（プレイヤーの機能を加工） | **NG 寄り**（音声だけを取り出して解析するのは「isolate the audio component」に当たる読みが自然） |
+| DJ の出音（ライン入力）の解析 | YouTube のコンテンツに触れない | **問題なし**（YouTube 規約の範囲外） |
+| R1: 手持ちの音源ファイルを参照にする | YouTube のコンテンツに触れない | **問題なし** |
+| R5: DJ の出音から参照を作る（下記 8章） | YouTube のコンテンツに触れない | **問題なし** |
+
+### 7.3 LipSync 以外で同じ条文に触れうる既存部分（参考。今回は変更しない）
+- **規約 9（公開上映）**: 会場で YouTube の映像を流すこと自体が "publicly screen videos" に当たりうる。本ソフトの用途そのものに関わる（権利処理や会場の契約の問題で、実装では解決できない）。
+- **ポリシー I-6**: `dom-bridge.js` が埋め込みの中の `<video>` を直接操作している（速度、シーク、UI クロップ）。
+- **ポリシー I-7**: プレビューや静止画のために、映像のフレームを取り出してキャンバスに描いている（映像成分の分離と読める）。
+- **ポリシー I-21**: `rules.json` が埋め込みの Referer を `https://example.com/` に書き換えている（「利用元を隠す」と読める）。
+- 以上は、ユーザーの判断で把握しておくべき既存のリスクとして記録する。対応するかどうかは別途の判断。
+
+## 8. 別 PC 構成を踏まえた見直し（2026-12-12 追記）
+
+前提: **DJ の PC と VJ の PC は別**。DJ の音は VJ の PC に外から入ってくる（DJ ミキサーのブース出力・REC 出力 → オーディオインターフェースやライン入力）。DJ の曲のファイルは VJ の PC に無い。
+
+- R1（手持ちファイル）は、DJ から事前に曲のファイルを受け取らない限り使えない。
+- R2（MV の音）は 7章のとおり規約上 NG 寄り。
+- **R5: DJ の出音から参照を作る**（新案。YouTube の音に触れない）
+  - VJ が一度手動で合わせたあと（今の TAP SYNC など）、その間に流れている DJ の出音の特徴量を「MV のこの位置ではこの音」として記録し、動画 ID ごとに保存する。
+  - 効くのは次の2つ。
+    - (a) DJ が既に流した部分に戻ったとき（ホットキュー、ループ、同じ曲を後でもう一度）の自動再ロック。
+    - (b) 次に同じ曲がかかったとき（別のセットや別の日）の、最初からの自動ロック。
+  - **限界**: その曲の初回は、参照を作りながら再生しているだけなので、ずれの検出ができない（参照＝今の DJ 音そのもの）。初回の追従は、今と同じ手動（TAP SYNC と速度）になる。
+  - 初回にも効かせるには、次のどちらかが要る。
+    - R1: DJ から事前にファイルをもらう。
+    - C: テンポだけの自動追従。DJ の出音から BPM の変化を検出してデッキの速度を合わせる。位置合わせは手動のまま。既存の決定「BPM は手動タップ」に関わるので、採用はユーザーの判断。
+- **改めての推奨**
+  - LipSync は拡張の中に取り込む（Python も yt-dlp も使わない）。
+  - DJ の出音はライン入力から取る。
+  - 参照は R5（DJ の出音から作る）を基本にし、ファイルがあるときは R1 も使える。
+  - R2 と yt-dlp は採用しない。
+  - 初回の曲は今までどおり手動で合わせる。C（テンポの自動追従）は確認事項にする。
+
+### 確認事項（更新）
+- **Q1**: 上の推奨（拡張に取り込む。参照は R5 と R1、R2 と yt-dlp は不採用）で進めてよいか。
+- **Q2**: C（テンポの自動追従。初回の曲でも DJ のピッチ変更に付いていく）を入れるか。既存の「BPM は手動タップ」の決定に関わる。
+- **Q3**: DJ の音を VJ の PC に入れる経路（オーディオインターフェースの型番、入力の種類）。手順書に使う。
+- **Q4**: 7.3 の既存部分のリスクの扱い（記録だけにするか、見直すか）。
