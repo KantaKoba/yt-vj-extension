@@ -77,6 +77,7 @@ await ctx.routeWebSocket("ws://127.0.0.1:8765/", ws => {
     let m; try { m = JSON.parse(msg); } catch (e) { return; }
     bridgeIn.push(m);
     if (m.type === "devices") ws.send(JSON.stringify({ type: "devices", list: [{ id: 3, name: "マイク (Realtek Audio)", default: true }, { id: 5, name: "Line In (USB Audio)", default: false }], current: 3, error: null }));
+    if (m.type === "hello") ws.send(JSON.stringify({ type: "bridge-info", version: "0.4", native: true, frozen: true, registered: true }));
   });
 });
 const bridgeSend = o => { if (bridgeRoute) bridgeRoute.send(JSON.stringify(o)); };
@@ -643,6 +644,18 @@ check("choosing an input tells the bridge", bridgeIn.some(m => m.type === "devic
 bridgeSend({ type: "level", db: -52, quiet: true, silent: false });
 await sleep(200);
 check("quiet input is flagged", await page.evaluate(() => { const t = document.querySelector("#lsLevelText"); return !!t && t.textContent === "音が小さい" && t.classList.contains("warn"); }));
+// Auto-start: the console introduces itself (extension id) so the bridge
+// can register for Native Messaging, and shows the bridge's state.
+check("console sends hello with its extension id", bridgeIn.some(m => m.type === "hello" && m.ext === extId));
+check("bridge state shown in 詳細", await page.evaluate(() => (document.querySelector("#lsBridgeStatus")?.textContent || "").includes("v0.4（自動起動）")));
+// Not installed: Chrome finds no native host -> tell the user what to do.
+// (The bridge connection is set aside meanwhile: with a bridge already
+// connected the message is rightly not shown.)
+await page.evaluate(() => { window.__keepWs = lsWs; lsWs = null; if (typeof lsTryNative === "function") lsTryNative(); });
+let nativeTxt = "";
+for (let i = 0; i < 20; i++) { nativeTxt = await page.evaluate(() => document.querySelector("#lsBridgeStatus")?.textContent || ""); if (nativeTxt.includes("未導入")) break; await sleep(100); }
+await page.evaluate(() => { if (lsWs && lsWs !== window.__keepWs) try { lsWs.close(); } catch (e) {} lsWs = window.__keepWs; });
+check("missing bridge: tells to run update.bat", nativeTxt.includes("未導入") && nativeTxt.includes("update.bat"), nativeTxt);
 // LIPSYNC on deck 1: the bridge is told which video to follow.
 bridgeIn.length = 0;
 await page.evaluate(() => decks[0].lsBtn.click());
@@ -747,6 +760,34 @@ await sleep(200);
 check("remove, retry and pinned history reach the bridge", bridgeIn.some(m => m.type === "pool-remove" && m.id === "bbbbbbbbbbb") && bridgeIn.some(m => m.type === "pool-retry") && bridgeIn.some(m => m.type === "pool-add" && m.items.some(x => x.id === d0id)));
 await page.evaluate(() => { if (history[0]) { history[0].pinned = false; saveHistory(); } });
 check("pool export lists the ids", await page.evaluate(() => { if (typeof poolExportJson !== "function") return false; const j = JSON.parse(poolExportJson()); return j.kind === "pool" && j.items.map(x => x.id).join() === "aaaaaaaaaaa,bbbbbbbbbbb,eeeeeeeeeee"; }));
+// The pool is managed as a JSON file of ids (user decision): lenient
+// reading of the usual shapes, duplicates dropped, junk skipped.
+const parsed = await page.evaluate(() => {
+  if (typeof parsePoolFile !== "function") return null;
+  const f = o => parsePoolFile(JSON.stringify(o)).map(x => x.id + (x.title ? ":" + x.title : "")).join(",");
+  return {
+    ids: f(["aaaaaaaaaaa", "bbbbbbbbbbb", "aaaaaaaaaaa", "short"]),
+    urls: f(["https://www.youtube.com/watch?v=ccccccccccc&t=3", "https://youtu.be/ddddddddddd"]),
+    objs: f({ items: [{ id: "eeeeeeeeeee", title: "E" }, { videoId: "fffffffffff", name: "F" }, { url: "https://www.youtube.com/shorts/ggggggggggg" }] }),
+    other: f({ pool: ["hhhhhhhhhhh"] }), any: f({ anything: [{ id: "iiiiiiiiiii" }] })
+  };
+});
+check("pool JSON: ids, URLs, objects and wrappers are read", !!parsed && parsed.ids === "aaaaaaaaaaa,bbbbbbbbbbb" && parsed.urls === "ccccccccccc,ddddddddddd"
+  && parsed.objs === "eeeeeeeeeee:E,fffffffffff:F,ggggggggggg" && parsed.other === "hhhhhhhhhhh" && parsed.any === "iiiiiiiiiii", JSON.stringify(parsed));
+bridgeIn.length = 0;
+const poolJson = { name: "poolfile.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(["aaaaaaaaaaa", "jjjjjjjjjjj"])) };
+if (await page.evaluate(() => !!document.querySelector("#poolSync"))) {
+  await page.evaluate(() => { poolFileMode = "set"; });
+  await page.setInputFiles("#poolFile", poolJson);
+  await sleep(300);
+  await page.evaluate(() => { poolFileMode = "add"; });
+  await page.setInputFiles("#poolFile", poolJson);
+  await sleep(300);
+}
+check("'match the file' sends pool-set, 'add' sends pool-add", bridgeIn.some(m => m.type === "pool-set" && m.items.map(x => x.id).join() === "aaaaaaaaaaa,jjjjjjjjjjj") && bridgeIn.some(m => m.type === "pool-add" && m.items.length === 2));
+bridgeSend({ type: "pool", items: [{ id: "aaaaaaaaaaa", title: "Song A", state: "ready" }, { id: "kkkkkkkkkkk", title: "Song K", state: "pending", code: "rate" }], done: 1, total: 2, ready: 1, paused: 540 });
+await sleep(200);
+check("YouTube rate limit shown as a pause that resumes", await page.evaluate(() => (document.querySelector("#poolProgress")?.textContent || "").includes("あと9分") && [...document.querySelectorAll("#poolList .st")].some(e => e.textContent.includes("自動で再試行"))));
 bridgeSend({ type: "pool-error", code: "unavailable", msg: "x" });
 await sleep(150);
 check("playlist error shown", await page.evaluate(() => document.querySelector("#poolMsg")?.textContent.includes("取得できない")));
