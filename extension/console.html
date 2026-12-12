@@ -53,7 +53,17 @@
     <button id="reloadExtBtn" class="hold" title="長押しで拡張を再読み込みする（更新スクリプト実行後）">拡張を再読込</button>
     <details id="advMenu"><summary>詳細</summary>
       <div class="advPanel">
-        <div class="lipsync-box" title="LipSyncの遅延校正">
+        <div class="lipsync-box" title="LipSync ブリッジが聞く入力（DJ の音を拾うマイクなど）">
+          <label>LIPSYNC入力</label>
+          <select id="lsDevice"><option value="">既定の入力</option></select>
+        </div>
+        <div class="lipsync-box" title="入力の音量（DJ の音がしっかり入っているか）">
+          <label>入力レベル</label>
+          <span id="lsLevel" class="lsMeter"><i></i></span>
+          <span id="lsLevelText">-</span>
+        </div>
+        <div class="micro" id="lsDevErr"></div>
+        <div class="lipsync-box" title="LipSyncの遅延校正（全動画共通。マイクまでの距離などの遅れ）">
           <label>LIPSYNC校正</label>
           <input id="lsCalib" type="range" min="-500" max="500" step="10" value="0" list="ticks0">
           <span id="lsCalibVal">0ms</span>
@@ -132,6 +142,7 @@
       <tr><td>M</td><td>ミュート切替</td></tr>
       <tr><td>T</td><td>Tap Tempo</td></tr>
       <tr><td>H</td><td>履歴の開閉</td></tr>
+      <tr><td>Z / X</td><td>LipSync のずらし量 −/+0.1秒（Shift+で 0.02秒）</td></tr>
       <tr><td>/</td><td>検索ウィンドウ（YouTube・音なし）を開く／前に出す</td></tr>
       <tr><td>?</td><td>この一覧の開閉</td></tr>
     </table>

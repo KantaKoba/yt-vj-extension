@@ -1,5 +1,5 @@
 numpy
 sounddevice
 websockets>=13
-yt-dlp
+yt-dlp[default]
 av

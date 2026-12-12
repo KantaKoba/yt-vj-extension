@@ -1,16 +1,32 @@
-"""LipSync bridge v0.2: DJ-audio capture -> matching -> WebSocket clock.
+"""LipSync bridge v0.3: DJ-audio capture -> matching -> WebSocket clock.
+
+Runs on the VJ PC. The DJ's sound reaches it through an input device
+(the PC microphone, a line input or an audio interface). The reference
+is the MV's own audio (tools.py, yt-dlp; only features are kept).
 
 Usage:
-  python bridge.py --list-devices
-  python bridge.py --device N            # live capture (line-in / loopback)
-  python bridge.py --prefetch VIDEO_ID   # fetch reference features only
-  python bridge.py --simulate ref.wav --offset 37.42 --rate 1.03
-      # test mode: synthesize a DJ stream from a local reference file
+  python -B bridge.py                     # default input device
+  python -B bridge.py --device N          # or pick it later from the console
+  python -B bridge.py --list-devices
+  python -B bridge.py --prefetch VIDEO_ID # fetch reference features only
+  python -B bridge.py --simulate ref.wav --offset 37.42 --rate 1.03
+      # test mode: a synthetic DJ stream from a local file (no network)
 
-WebSocket: ws://127.0.0.1:8765
-  in : {type:'video', id} {type:'prefetch', id} {type:'relock'} {type:'subscribe'}
-  out: {type:'clock', pos, rate, playing, conf, state}  (30Hz, extrapolated)
-       {type:'status', msg}
+WebSocket ws://127.0.0.1:8765 (JSON, field `type`)
+  console -> bridge
+    video {id}        the deck to follow (its reference is loaded)
+    prefetch {id}     load a reference ahead (every LOADed deck)
+    relock            manual operation on the deck: search again
+    devices           list input devices
+    device {id}       switch the input device (null = default)
+  bridge -> console
+    clock {pos, rate, playing, conf, state, hold}   ~30Hz
+        pos: MV seconds of what is heard now (extrapolated); state:
+        search|track|wait; hold=true means "do not move the video"
+    ref {id, state: loading|ready|error, code, msg}
+    level {db, quiet, silent}                       ~5Hz
+    devices {list:[{id,name,default}], current, error}
+    status {msg}
 """
 import argparse
 import asyncio
@@ -19,125 +35,240 @@ import time
 
 import numpy as np
 
-from features import extract, SR
+from features import extract, last_frame_lag, resample, SR, FPS
 from matcher import Matcher
 import tools
 
-WINDOW_S = 4.0        # live matching window
-BUFFER_S = 8.0        # sample ring buffer
-TICK_S = 0.1          # matcher update interval
-SILENCE_RMS = 0.004   # below this the DJ is considered silent
+SPAN_S = 14.0         # audio kept for feature extraction
+LIVE_S = 12.0         # features handed to the matcher
+TICK_S = 0.2          # matcher update interval
+SILENCE_RMS = 0.004   # below this (about -48 dBFS) the DJ counts as silent
+QUIET_DB = -45.0      # warn: input level too low for matching
+
+
+class AudioInput:
+    """sounddevice input stream; switchable at run time. Delivers 16kHz
+    mono blocks with the time the last sample was captured."""
+    def __init__(self, on_block):
+        self.on_block = on_block
+        self.stream = None
+        self.device = None
+        self.rate = SR
+
+    @staticmethod
+    def list_devices():
+        import sounddevice as sd
+        out = []
+        default_in = sd.default.device[0] if isinstance(sd.default.device, (list, tuple)) else sd.default.device
+        for i, d in enumerate(sd.query_devices()):
+            if d.get("max_input_channels", 0) > 0:
+                out.append({"id": i, "name": d["name"], "default": i == default_in})
+        return out
+
+    def open(self, device=None):
+        import sounddevice as sd
+        self.close()
+        info = sd.query_devices(device, "input")
+        # Prefer 16kHz; fall back to the device rate and resample.
+        for rate in (SR, int(info["default_samplerate"])):
+            try:
+                self.stream = sd.InputStream(samplerate=rate, channels=1, dtype="float32",
+                                             blocksize=int(rate * 0.02), latency="low",
+                                             device=device, callback=self._cb)
+                self.rate = rate
+                break
+            except Exception:
+                self.stream = None
+        if self.stream is None:
+            raise RuntimeError(f"cannot open input device {device}")
+        self.device = device
+        self.stream.start()
+        return info["name"]
+
+    def _cb(self, indata, frames, t, status):
+        block = indata[:, 0].astype(np.float32).copy()
+        if self.rate != SR:
+            block = resample(block, self.rate)
+        # Time the newest sample was heard: now minus the input latency.
+        lat = self.stream.latency if self.stream is not None else 0.0
+        self.on_block(block, time.monotonic() - float(lat or 0.0))
+
+    def close(self):
+        if self.stream is not None:
+            try:
+                self.stream.stop(); self.stream.close()
+            except Exception:
+                pass
+        self.stream = None
 
 
 class Bridge:
     def __init__(self, audio_latency=0.0):
         self.audio_latency = audio_latency
         self.clients = set()
+        self.loop = None
         self.matcher = None
         self.video_id = None
+        self.refs = {}             # id -> {"state", "feats", "code", "msg"}
         self.samples = np.zeros(0, dtype=np.float32)
-        self.last_clock = None      # (t, pos, rate, playing, conf, state)
-        self._silent_since = None
-        self.status_msg = "idle"
-        self.lock = asyncio.Lock()
+        self.samples_t = None      # capture time of the newest sample
+        self.level_db = -120.0
+        self.silent_since = None
+        self.last_clock = None     # (t, pos, rate, playing, conf, state)
+        self.audio = None
 
     # ---------- audio ----------
-    def push_samples(self, block):
-        self.samples = np.concatenate([self.samples, block])
-        keep = int(BUFFER_S * SR)
-        if len(self.samples) > keep:
-            self.samples = self.samples[-keep:]
+    def push_samples(self, block, t=None):
+        self.samples = np.concatenate([self.samples, block])[-int(SPAN_S * SR):]
+        self.samples_t = time.monotonic() if t is None else t
+        rms = float(np.sqrt(np.mean(block ** 2))) if len(block) else 0.0
+        db = 20 * float(np.log10(max(rms, 1e-6)))
+        self.level_db = 0.9 * self.level_db + 0.1 * db
+
+    def push_from_thread(self, block, t):
+        if self.loop:
+            self.loop.call_soon_threadsafe(self.push_samples, block, t)
 
     def matcher_tick(self):
-        now = time.monotonic()
-        if self.matcher is None or len(self.samples) < int(WINDOW_S * SR):
+        if self.samples_t is None or len(self.samples) < int(4 * SR):
             return
-        win = self.samples[-int(WINDOW_S * SR):]
+        now = time.monotonic()
+        win = self.samples[-int(4 * SR):]
         rms = float(np.sqrt(np.mean(win ** 2)))
-        # Silence hangover: quiet breakdowns must not flap playing=false;
-        # require 1.5s of continuous silence, recover instantly on sound.
+        # Silence hangover: a quiet breakdown must not flap playing=false.
         if rms >= SILENCE_RMS:
-            self._silent_since = None
+            self.silent_since = None
             playing = True
         else:
-            if self._silent_since is None:
-                self._silent_since = now
-            playing = (now - self._silent_since) < 1.5
-        # Extract over a longer span and keep only the last WINDOW_S of
-        # features: the per-band high-pass has edge effects at the start
-        # of the extraction span that would otherwise poison correlation.
-        span = self.samples[-int((WINDOW_S + 2.0) * SR):]
-        feats = extract(span)[-int(WINDOW_S * 100):]
-        if not playing:
-            state = self.matcher.state
-            self.last_clock = (now, self.matcher.pos, self.matcher.rate, False, 0.0, state)
+            if self.silent_since is None:
+                self.silent_since = now
+            playing = now - self.silent_since < 1.5
+        if self.matcher is None:
+            self.last_clock = (now, 0.0, 1.0, playing, 0.0, "wait")
             return
-        res = self.matcher.update(feats, now)
+        span = self.samples
+        feats = extract(span)[-int(LIVE_S * FPS):]
+        # pos refers to the newest frame's centre: stamp it so.
+        t_frame = self.samples_t - last_frame_lag(len(span))
+        if not playing:
+            m = self.matcher
+            self.last_clock = (t_frame, m.pos, m.rate, False, m.conf, m.state)
+            return
+        res = self.matcher.update(feats, t_frame)
+        m = self.matcher
         if res:
             pos, rate, conf = res
-            self.last_clock = (now, pos + self.audio_latency, rate, True, conf, self.matcher.state)
+            self.last_clock = (t_frame, pos + self.audio_latency * rate, rate, True, conf, "track")
         else:
-            self.last_clock = (now, self.matcher.pos, self.matcher.rate, True,
-                               self.matcher.conf, self.matcher.state)
+            self.last_clock = (t_frame, m.pos, m.rate, True, m.conf, m.state)
 
     # ---------- reference ----------
-    async def set_video(self, video_id):
-        async with self.lock:
-            self.video_id = video_id
-            self.status_msg = f"fetching {video_id}"
-            await self.broadcast({"type": "status", "msg": self.status_msg})
-            try:
-                feats = await asyncio.to_thread(tools.fetch_reference, video_id)
-            except Exception as e:
-                self.status_msg = f"reference failed: {e}"
-                await self.broadcast({"type": "status", "msg": self.status_msg})
-                return
-            self.matcher = Matcher(feats.astype(np.float32))
-            self.last_clock = None
-            self.status_msg = f"tracking {video_id}"
-            await self.broadcast({"type": "status", "msg": self.status_msg})
-
-    async def prefetch(self, video_id):
+    async def load_ref(self, video_id):
+        r = self.refs.get(video_id)
+        if r and r["state"] in ("loading", "ready"):
+            if r["state"] == "ready":
+                await self.broadcast({"type": "ref", "id": video_id, "state": "ready"})
+            return
+        self.refs[video_id] = {"state": "loading"}
+        await self.broadcast({"type": "ref", "id": video_id, "state": "loading"})
         try:
-            await asyncio.to_thread(tools.fetch_reference, video_id)
-            await self.broadcast({"type": "status", "msg": f"prefetched {video_id}"})
+            feats = await asyncio.to_thread(tools.fetch_reference, video_id)
+            self.refs[video_id] = {"state": "ready", "feats": feats}
+            await self.broadcast({"type": "ref", "id": video_id, "state": "ready"})
+        except tools.RefError as e:
+            self.refs[video_id] = {"state": "error", "code": e.code, "msg": str(e)}
+            await self.broadcast({"type": "ref", "id": video_id, "state": "error", "code": e.code, "msg": str(e)[-200:]})
         except Exception as e:
-            await self.broadcast({"type": "status", "msg": f"prefetch failed {video_id}: {e}"})
+            self.refs[video_id] = {"state": "error", "code": "other", "msg": str(e)}
+            await self.broadcast({"type": "ref", "id": video_id, "state": "error", "code": "other", "msg": str(e)[-200:]})
+        if video_id == self.video_id:
+            self._arm()
+
+    def _arm(self):
+        r = self.refs.get(self.video_id)
+        if r and r["state"] == "ready":
+            self.matcher = Matcher(r["feats"].astype(np.float32))
+        else:
+            self.matcher = None
+        self.last_clock = None
+
+    async def set_video(self, video_id):
+        self.video_id = video_id
+        self._arm()
+        await self.load_ref(video_id)
 
     def relock(self):
         if self.matcher:
-            self.matcher.state = "search"
+            self.matcher.relock(time.monotonic())
+
+    # ---------- devices ----------
+    async def send_devices(self, ws=None, error=None):
+        try:
+            lst = await asyncio.to_thread(AudioInput.list_devices)
+        except Exception as e:
+            lst, error = [], error or f"audio unavailable: {e}"
+        msg = {"type": "devices", "list": lst,
+               "current": self.audio.device if self.audio else None, "error": error}
+        if ws is not None:
+            await ws.send(json.dumps(msg))
+        else:
+            await self.broadcast(msg)
+
+    async def set_device(self, device):
+        if self.audio is None:
+            await self.send_devices(error="simulate mode: no input device")
+            return
+        try:
+            name = await asyncio.to_thread(self.audio.open, device)
+            self.samples = np.zeros(0, dtype=np.float32)
+            await self.broadcast({"type": "status", "msg": f"input: {name}"})
+            await self.send_devices()
+        except Exception as e:
+            await self.send_devices(error=str(e))
 
     # ---------- websocket ----------
     async def broadcast(self, obj):
         if not self.clients:
             return
         msg = json.dumps(obj)
-        dead = []
-        for ws in self.clients:
+        for ws in list(self.clients):
             try:
                 await ws.send(msg)
             except Exception:
-                dead.append(ws)
-        for ws in dead:
-            self.clients.discard(ws)
+                self.clients.discard(ws)
 
     async def clock_loop(self):
         while True:
             await asyncio.sleep(1 / 30)
-            if not self.clients or self.last_clock is None:
+            if not self.clients:
+                continue
+            if self.last_clock is None:
+                await self.broadcast({"type": "clock", "pos": 0, "rate": 1, "playing": False,
+                                      "conf": 0, "state": "wait", "hold": True})
                 continue
             t, pos, rate, playing, conf, state = self.last_clock
             if playing and state == "track":
                 pos = pos + rate * (time.monotonic() - t)
-            await self.broadcast({"type": "clock", "pos": round(pos, 3),
-                                  "rate": round(rate, 4), "playing": playing,
-                                  "conf": round(conf, 3), "state": state})
+            # Plain Python types only: a numpy scalar would make
+            # json.dumps raise and silently end this loop.
+            await self.broadcast({"type": "clock", "pos": round(float(pos), 3), "rate": round(float(rate), 4),
+                                  "playing": bool(playing), "conf": round(float(conf), 3), "state": state,
+                                  "hold": state != "track"})
+
+    async def level_loop(self):
+        while True:
+            await asyncio.sleep(0.2)
+            if self.clients:
+                db = round(float(self.level_db), 1)
+                await self.broadcast({"type": "level", "db": db, "quiet": bool(db < QUIET_DB),
+                                      "silent": self.silent_since is not None})
 
     async def handle(self, ws):
         self.clients.add(ws)
         try:
-            await ws.send(json.dumps({"type": "status", "msg": self.status_msg}))
+            for vid, r in self.refs.items():
+                await ws.send(json.dumps({"type": "ref", "id": vid, "state": r["state"],
+                                          "code": r.get("code"), "msg": r.get("msg")}))
             async for raw in ws:
                 try:
                     m = json.loads(raw)
@@ -147,71 +278,63 @@ class Bridge:
                 if t == "video" and m.get("id"):
                     asyncio.create_task(self.set_video(m["id"]))
                 elif t == "prefetch" and m.get("id"):
-                    asyncio.create_task(self.prefetch(m["id"]))
+                    asyncio.create_task(self.load_ref(m["id"]))
                 elif t == "relock":
                     self.relock()
+                elif t == "devices":
+                    asyncio.create_task(self.send_devices(ws))
+                elif t == "device":
+                    asyncio.create_task(self.set_device(m.get("id")))
         finally:
             self.clients.discard(ws)
 
-
-async def run_live(bridge, device):
-    import sounddevice as sd
-    loop = asyncio.get_running_loop()
-
-    def cb(indata, frames, t, status):
-        block = indata[:, 0].astype(np.float32).copy()
-        loop.call_soon_threadsafe(bridge.push_samples, block)
-
-    stream = sd.InputStream(samplerate=SR, channels=1, dtype="float32",
-                            blocksize=int(SR * 0.1), device=device, callback=cb)
-    stream.start()
-    print(f"[lipsync] capturing device={device} @ {SR}Hz")
-    try:
+    async def tick_loop(self):
         while True:
             await asyncio.sleep(TICK_S)
-            bridge.matcher_tick()
-    finally:
-        stream.stop()
+            try:
+                await asyncio.to_thread(self.matcher_tick)
+            except Exception as e:
+                print(f"[lipsync] tick error: {e}")
 
 
 async def run_simulate(bridge, ref_path, offset, rate, video_id="simtest"):
     """Feed a synthetic DJ stream derived from a local reference file."""
     feats = await asyncio.to_thread(tools.reference_from_local_file, video_id, ref_path)
-    bridge.matcher = Matcher(feats.astype(np.float32))
-    bridge.video_id = video_id
+    bridge.refs[video_id] = {"state": "ready", "feats": feats}
+    if bridge.video_id in (None, video_id):
+        bridge.video_id = video_id
+        bridge._arm()
+    await bridge.broadcast({"type": "ref", "id": video_id, "state": "ready"})
     ref_audio = await asyncio.to_thread(tools.decode_to_16k_mono, ref_path)
     print(f"[lipsync] simulate: offset={offset}s rate={rate} ref={len(ref_audio)/SR:.1f}s")
-    t0 = time.monotonic()
+    t0 = bridge.sim_t0 = time.monotonic()
     fed = 0
     while True:
-        await asyncio.sleep(TICK_S)
-        now = time.monotonic() - t0
-        # samples that should have been fed by now
-        want = int(now * SR)
+        await asyncio.sleep(0.02)
+        want = int((time.monotonic() - t0) * SR)
         if want > fed:
             idx = (offset + np.arange(fed, want) / SR * rate) * SR
-            block = np.interp(idx, np.arange(len(ref_audio)), ref_audio).astype(np.float32)
-            bridge.push_samples(block)
+            bridge.push_samples(np.interp(idx, np.arange(len(ref_audio)), ref_audio).astype(np.float32))
             fed = want
-        bridge.matcher_tick()
 
 
 async def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--device", type=int, default=None)
+    ap.add_argument("--device", default=None, help="input device index or name")
     ap.add_argument("--list-devices", action="store_true")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--audio-latency", type=float, default=0.0,
-                    help="seconds added to reported position (capture delay)")
+                    help="extra seconds added to the reported position")
     ap.add_argument("--prefetch", action="append", default=[])
     ap.add_argument("--simulate", metavar="FILE")
     ap.add_argument("--offset", type=float, default=10.0)
     ap.add_argument("--rate", type=float, default=1.0)
     args = ap.parse_args()
+    device = int(args.device) if args.device is not None and str(args.device).isdigit() else args.device
 
     if args.list_devices:
-        import sounddevice as sd
-        print(sd.query_devices())
+        for d in AudioInput.list_devices():
+            print(f"{d['id']:3d}  {'*' if d['default'] else ' '} {d['name']}")
         return
     for vid in args.prefetch:
         tools.fetch_reference(vid)
@@ -220,13 +343,19 @@ async def main():
 
     import websockets
     bridge = Bridge(audio_latency=args.audio_latency)
-    server = await websockets.serve(bridge.handle, "127.0.0.1", args.port)
+    bridge.loop = asyncio.get_running_loop()
+    await websockets.serve(bridge.handle, "127.0.0.1", args.port)
     print(f"[lipsync] ws://127.0.0.1:{args.port}")
-    tasks = [asyncio.create_task(bridge.clock_loop())]
+    tasks = [bridge.clock_loop(), bridge.level_loop(), bridge.tick_loop()]
     if args.simulate:
-        tasks.append(asyncio.create_task(run_simulate(bridge, args.simulate, args.offset, args.rate)))
+        tasks.append(run_simulate(bridge, args.simulate, args.offset, args.rate))
     else:
-        tasks.append(asyncio.create_task(run_live(bridge, args.device)))
+        bridge.audio = AudioInput(bridge.push_from_thread)
+        try:
+            name = bridge.audio.open(device)
+            print(f"[lipsync] input: {name}")
+        except Exception as e:
+            print(f"[lipsync] no input yet ({e}); choose one in the console (詳細)")
     await asyncio.gather(*tasks)
 
 

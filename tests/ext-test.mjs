@@ -67,6 +67,21 @@ await ctx.route(url => url.hostname === "www.youtube.com" && !url.pathname.start
 await ctx.route("**://www.youtube.com/oembed**", route =>
   route.fulfill({ contentType: "application/json", body: JSON.stringify({ title: "Mock MV" }) }));
 
+// LipSync bridge mock (ws://127.0.0.1:8765): records what the console
+// sends and lets the test push clock / ref / level / devices messages.
+const bridgeIn = [];
+let bridgeRoute = null;
+await ctx.routeWebSocket("ws://127.0.0.1:8765/", ws => {
+  bridgeRoute = ws;
+  ws.onMessage(msg => {
+    let m; try { m = JSON.parse(msg); } catch (e) { return; }
+    bridgeIn.push(m);
+    if (m.type === "devices") ws.send(JSON.stringify({ type: "devices", list: [{ id: 3, name: "マイク (Realtek Audio)", default: true }, { id: 5, name: "Line In (USB Audio)", default: false }], current: 3, error: null }));
+  });
+});
+const bridgeSend = o => { if (bridgeRoute) bridgeRoute.send(JSON.stringify(o)); };
+const lsClock = o => bridgeSend(Object.assign({ type: "clock", rate: 1, playing: true, conf: 0.8, state: "track", hold: false }, o));
+
 let sw = ctx.serviceWorkers()[0];
 if (!sw) sw = await ctx.waitForEvent("serviceworker", { timeout: 15000 });
 const extId = new URL(sw.url()).host;
@@ -575,6 +590,91 @@ check("background drifts slower than the page", !!par.at300 && par.at300[0] === 
 check("TARGET BPM explains itself", await page.evaluate(() => (document.querySelector("#targetBpm").title || "").includes("SYNC")));
 await page.setViewportSize({ width: 1280, height: 720 });
 
+// ---- Phase 5: LipSync (docs/phase5-lipsync-spec.md 9) ----
+for (let i = 0; i < 60 && !bridgeIn.some(m => m.type === "prefetch"); i++) await sleep(100);
+const d0id = await page.evaluate(() => decks[0].id);
+check("bridge: devices asked and loaded deck prefetched", bridgeIn.some(m => m.type === "devices") && bridgeIn.some(m => m.type === "prefetch" && m.id === d0id), JSON.stringify(bridgeIn.slice(0, 6)));
+await sleep(200);
+check("input devices listed in 詳細", await page.evaluate(() => [...document.querySelectorAll("#lsDevice option")].map(o => o.textContent).join("|").includes("Line In")));
+await page.evaluate(() => { const s = document.querySelector("#lsDevice"); if (s) { s.value = "5"; s.dispatchEvent(new Event("change")); } });
+await sleep(200);
+check("choosing an input tells the bridge", bridgeIn.some(m => m.type === "device" && m.id === 5));
+bridgeSend({ type: "level", db: -52, quiet: true, silent: false });
+await sleep(200);
+check("quiet input is flagged", await page.evaluate(() => { const t = document.querySelector("#lsLevelText"); return !!t && t.textContent === "音が小さい" && t.classList.contains("warn"); }));
+// LIPSYNC on deck 1: the bridge is told which video to follow.
+bridgeIn.length = 0;
+await page.evaluate(() => decks[0].lsBtn.click());
+await sleep(300);
+check("LIPSYNC ON sends the video and a relock", bridgeIn.some(m => m.type === "video" && m.id === d0id) && bridgeIn.some(m => m.type === "relock"));
+bridgeSend({ type: "ref", id: d0id, state: "error", code: "age", msg: "Sign in to confirm your age" });
+await sleep(1200);
+check("reference error shown on the deck", await page.evaluate(() => decks[0].lsStateEl.textContent.includes("年齢制限")));
+bridgeSend({ type: "ref", id: d0id, state: "ready" });
+await sleep(3300); // the 500ms target hold has passed
+const lsState = () => page.evaluate(() => ({ exp: ytvjExpected(decks[0].sync, Date.now()), rate: decks[0].sync.rate, base: effRate(decks[0]) }));
+// Big offset: two agreeing clocks move the deck.
+let st = await lsState();
+lsClock({ pos: st.exp + 5 }); await sleep(60); lsClock({ pos: st.exp + 5.06 }); await sleep(300);
+let st2 = await lsState();
+// Moved by the 5s offset plus the time that passed (well under 0.8s).
+const jumped = st2.exp - st.exp - 5;
+check("position jump beyond 0.6s (confirmed twice)", jumped > 0 && jumped < 0.8, JSON.stringify({ before: st.exp, after: st2.exp }));
+// One clock alone does not move the deck.
+st = await lsState();
+lsClock({ pos: st.exp + 9 }); await sleep(300);
+st2 = await lsState();
+check("a single far clock is not enough to jump", st2.exp - st.exp < 1, JSON.stringify({ d: st2.exp - st.exp }));
+lsClock({ pos: st2.exp }); await sleep(100);
+// Video ahead by 0.2s: rate trimmed to the -8% limit of the human's base.
+st = await lsState();
+lsClock({ pos: st.exp - 0.2 }); await sleep(250);
+st2 = await lsState();
+check("assist trims the rate within -8% of the base", Math.abs(st2.rate / st2.base - 0.92) < 0.005, JSON.stringify(st2));
+// Ahead by 0.05s: a proportional trim (-0.6 x 0.038 = -2.3%).
+st = await lsState();
+lsClock({ pos: st.exp - 0.05 }); await sleep(250);
+st2 = await lsState();
+check("small error: proportional trim", st2.rate / st2.base < 0.995 && st2.rate / st2.base > 0.96, JSON.stringify(st2));
+// Low confidence: hands off, back to the human's rate.
+st = await lsState();
+lsClock({ pos: st.exp - 0.3, conf: 0.2 }); await sleep(250);
+st2 = await lsState();
+check("low confidence leaves the deck at the base rate", Math.abs(st2.rate - st2.base) < 1e-6 && Math.abs(st2.exp - st.exp) < 0.5, JSON.stringify(st2));
+// BPM assist display: the DJ runs 1.2% faster than the set rate.
+for (let k = 0; k < 60; k++) { const s3 = await lsState(); lsClock({ pos: s3.exp, rate: s3.base * 1.012 }); await sleep(15); }
+await sleep(1100);
+const assistTxt = await page.evaluate(() => decks[0].lsAssistEl?.textContent);
+check("BPM assist shows how much faster the DJ is", /DJ \+1\.[0-2]%/.test(assistTxt), assistTxt);
+check("SYSTEM shows TRACK D01", await page.evaluate(() => document.querySelector("#sysLs").textContent === "TRACK D01"));
+// Offset keys: X +0.1, Shift+Z -0.02, saved per video.
+await page.evaluate(() => { decks[0].lsOffset = 0; document.activeElement && document.activeElement.blur(); });
+await page.keyboard.press("x"); await page.keyboard.press("Shift+z");
+await sleep(200);
+check("Z/X set the per-video offset", await page.evaluate(async id => { const p = (await chrome.storage.local.get("v_" + id))["v_" + id]; return Math.abs(decks[0].lsOffset - 0.08) < 1e-9 && p && Math.abs(p.lsOffset - 0.08) < 1e-9 && decks[0].lsOfsEl?.textContent === "OFS +0.08s"; }, d0id));
+// TAP OFS: "the video is right now" -> offset = video - heard.
+st = await lsState();
+lsClock({ pos: st.exp - 0.3 }); await sleep(30);
+await page.evaluate(() => decks[0].el.querySelector('[data-act="lstap"]')?.click());
+const ofs = await page.evaluate(() => decks[0].lsOffset);
+check("TAP OFS takes the current difference as the offset", Math.abs(ofs - 0.3) < 0.06, String(ofs));
+// Manual operation: relock sent and the clock ignored for a while.
+bridgeIn.length = 0;
+await page.evaluate(() => nudge(0, 1000));
+st = await lsState();
+lsClock({ pos: st.exp + 8 }); await sleep(60); lsClock({ pos: st.exp + 8 }); await sleep(300);
+st2 = await lsState();
+check("manual operation: relock and hold", bridgeIn.some(m => m.type === "relock") && Math.abs(st2.exp - st.exp) < 1.5, JSON.stringify({ d: st2.exp - st.exp }));
+// OFF: back to the base rate.
+await sleep(3200);
+st = await lsState();
+lsClock({ pos: st.exp + (await page.evaluate(() => decks[0].lsOffset)) - 0.2 }); await sleep(250);
+await page.evaluate(() => decks[0].lsBtn.click());
+await sleep(200);
+st2 = await lsState();
+check("LIPSYNC OFF restores the human's rate", Math.abs(st2.rate - st2.base) < 1e-6 && await page.evaluate(() => !decks[0].lipsync), JSON.stringify(st2));
+await page.evaluate(() => { decks[0].lsOffset = 0; });
+
 // ---- Phase 2.5 ----
 // FALLBACK removed; deck label only on the preview, never the output.
 check("FALLBACK removed", await page.evaluate(() => !document.querySelector("#fallbackBtn")) && await outPage.evaluate(() => !document.querySelector("#stageFallback")));
@@ -590,9 +690,10 @@ check("FX and captions folded", await page.evaluate(() => {
 check("diagnostics folded", await page.evaluate(() => !!decks[0].statusEl.closest("details") && !!decks[0].el.querySelector('[data-act="reloadmon"]').closest("details")));
 check("LIPSYNC calibration and UI crop in details", await page.evaluate(() => !!document.querySelector("#lsCalib").closest("#advMenu") && !!document.querySelector("#cropBtn").closest("#advMenu")));
 // Key help matches the code.
-// Phase 3.5 replaced this check: Z/X (crossfader) are gone with the
-// crossfader, so the help must list the arrows and no longer Z/X.
-check("key help lists arrows, no Z/X", await page.evaluate(() => { const t = document.querySelector("#keyHelp").textContent; return t.includes("±1秒") && !t.includes("Z / X"); }));
+// Phase 3.5 replaced this check (Z/X left with the crossfader); Phase 5
+// replaced it again: Z/X now set the LipSync offset, so the help must
+// list them for that and must not mention a crossfader.
+check("key help: arrows, Z/X for the LipSync offset, no crossfader", await page.evaluate(() => { const t = document.querySelector("#keyHelp").textContent; return t.includes("±1秒") && t.includes("Z / X") && t.includes("ずらし量") && !t.includes("クロスフェーダー"); }));
 // Keyboard target mark follows 1-4.
 check("keyboard target marked", await page.evaluate(() => decks[0].el.classList.contains("kbd-target")));
 await page.keyboard.press("2");

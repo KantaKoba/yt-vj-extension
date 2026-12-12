@@ -1,82 +1,166 @@
-"""Synthetic test: recover a known offset/rate from degraded audio.
+"""Synthetic matcher tests (no audio device, no network).
 
-Reference: 60s of pseudo-musical audio (band-limited noise bursts with a
-distinct per-band pattern). DJ version: starts at 37.42s of the reference,
-plays at rate 1.03, with EQ tilt, gain change and added noise.
-The matcher must find the offset within 50ms and track rate within 0.005.
+A pseudo-musical reference is generated; a "DJ" stream is derived from it
+(offset, rate, EQ tilt, gain, noise) and fed to the matcher every 0.25s
+the way the bridge does: features are extracted from the last 14s of
+audio and the matcher gets up to 12s of them.
+
+Scenarios:
+  1. lock and track: offset 37.42s, rate 1.03
+  2. hot cue: the DJ jumps from ~32s to 55s; the lock must follow
+  3. tempo change: 1.00 -> 1.04 while tracking
+  4. repeated section: [10,20) is copied to [50,60); the DJ plays from
+     52s; the matcher must never report a position more than 1s off
+  5. unrelated audio: no lock at all
+Run: python -B test_matcher.py
 """
+import sys
+
 import numpy as np
 
-from features import extract, SR
+from features import extract, last_frame_lag, SR
 from matcher import Matcher
 
-rng = np.random.default_rng(7)
+STEP = 0.25
+SPAN_S = 14.0
+LIVE_S = 12.0
 
 
-def make_ref_audio(seconds=60):
+def make_ref_audio(seconds=90, seed=7):
+    rng = np.random.default_rng(seed)
     n = int(seconds * SR)
     audio = np.zeros(n, dtype=np.float32)
     t = np.arange(n) / SR
-    # distinct pattern: bursts at pseudo-random times in random bands
-    for _ in range(400):
+    for _ in range(int(seconds * 7)):
         start = rng.uniform(0, seconds - 0.3)
         dur = rng.uniform(0.05, 0.3)
         freq = float(np.exp(rng.uniform(np.log(90), np.log(7000))))
         i0, i1 = int(start * SR), int((start + dur) * SR)
-        env = np.hanning(i1 - i0)
-        audio[i0:i1] += (0.5 * env * np.sin(2 * np.pi * freq * t[i0:i1])).astype(np.float32)
-    # steady beat component
-    for beat in np.arange(0, seconds, 0.5):
+        audio[i0:i1] += (0.5 * np.hanning(i1 - i0) * np.sin(2 * np.pi * freq * t[i0:i1])).astype(np.float32)
+    for beat in np.arange(0, seconds, 0.5):  # steady beat, as in dance music
         i0 = int(beat * SR)
         i1 = min(n, i0 + int(0.08 * SR))
         audio[i0:i1] += (0.3 * np.hanning(i1 - i0) * np.sin(2 * np.pi * 120 * t[i0:i1])).astype(np.float32)
     return audio
 
 
-def make_dj_audio(ref, offset=37.42, rate=1.03, seconds=12):
+def dj_stream(ref, segments, seconds, seed=11):
+    """segments: list of (t_start, ref_offset, rate). Returns DJ audio and
+    the true reference position at time t."""
+    rng = np.random.default_rng(seed)
     n = int(seconds * SR)
-    idx = (offset + np.arange(n) / SR * rate) * SR
+    tt = np.arange(n) / SR
+    idx = np.zeros(n)
+    for k, (ts, off, rate) in enumerate(segments):
+        te = segments[k + 1][0] if k + 1 < len(segments) else seconds
+        m = (tt >= ts) & (tt < te)
+        idx[m] = (off + (tt[m] - ts) * rate) * SR
     dj = np.interp(idx, np.arange(len(ref)), ref).astype(np.float32)
-    # EQ tilt (crude one-pole lowpass blend) + gain + noise
     lp = np.convolve(dj, np.ones(8) / 8, mode="same")
-    dj = 0.6 * dj + 0.8 * lp
-    dj = dj * 0.5 + rng.normal(0, 0.02, n).astype(np.float32)
-    return dj
+    dj = (0.6 * dj + 0.8 * lp) * 0.5 + rng.normal(0, 0.02, n).astype(np.float32)
+
+    def truth(t):
+        seg = [s for s in segments if s[0] <= t][-1]
+        return seg[1] + (t - seg[0]) * seg[2]
+    return dj.astype(np.float32), truth
+
+
+def run(m, dj, seconds, start=3.0):
+    """Yield (tf, result) every STEP seconds, where tf is the time of the
+    newest frame's centre (what `pos` refers to; the bridge stamps its
+    clock the same way)."""
+    t = start
+    while t <= seconds + 1e-9:
+        end = int(t * SR)
+        span = dj[max(0, end - int(SPAN_S * SR)):end]
+        feats = extract(span)[-int(LIVE_S * 100):]
+        tf = t - last_frame_lag(len(span))
+        yield tf, m.update(feats, tf)
+        t += STEP
+
+
+def scenario_lock_track(ref, ref_f):
+    dj, truth = dj_stream(ref, [(0.0, 37.42, 1.03)], 16.0)
+    m = Matcher(ref_f)
+    lock_t = None
+    for t, res in run(m, dj, 16.0):
+        if res and lock_t is None:
+            lock_t = t
+            assert abs(res[0] - truth(t)) < 0.1, f"locked off by {res[0]-truth(t):.3f}s"
+    assert lock_t is not None and lock_t <= 5.0, f"no lock by 5s ({lock_t})"
+    err = res[0] - truth(t)
+    print(f"  lock at t={lock_t:.2f}s; t={t:.2f}: err={err*1000:.0f}ms rate={res[1]:.4f}")
+    assert abs(err) < 0.03 and abs(res[1] - 1.03) < 0.006
+
+
+def scenario_hot_cue(ref, ref_f):
+    dj, truth = dj_stream(ref, [(0.0, 20.0, 1.0), (12.0, 55.0, 1.0)], 22.0)
+    m = Matcher(ref_f)
+    back_t = None
+    for t, res in run(m, dj, 22.0):
+        if t > 12.0 and res and back_t is None and abs(res[0] - truth(t)) < 0.1:
+            back_t = t
+    print(f"  jump at 12.0s followed at t={back_t}")
+    assert back_t is not None and back_t - 12.0 <= 4.5, "hot cue not followed within 4.5s"
+    assert abs(res[0] - truth(t)) < 0.05
+
+
+def scenario_tempo_change(ref, ref_f):
+    dj, truth = dj_stream(ref, [(0.0, 15.0, 1.0), (8.0, 23.0, 1.04)], 20.0)
+    m = Matcher(ref_f)
+    for t, res in run(m, dj, 20.0):
+        pass
+    err = res[0] - truth(t)
+    print(f"  t={t:.2f}: err={err*1000:.0f}ms rate={res[1]:.4f}")
+    assert abs(err) < 0.04 and abs(res[1] - 1.04) < 0.006
+
+
+def scenario_repeat(ref_rep, ref_rep_f):
+    dj, truth = dj_stream(ref_rep, [(0.0, 52.0, 1.0)], 14.0)
+    m = Matcher(ref_rep_f)
+    worst = 0.0
+    locked = False
+    for t, res in run(m, dj, 14.0):
+        if res:
+            locked = True
+            worst = max(worst, abs(res[0] - truth(t)))
+    print(f"  locked={locked} worst error while locked={worst:.3f}s")
+    assert worst < 1.0, "locked onto the repeated copy"
+
+
+def scenario_unrelated(ref_f):
+    other = make_ref_audio(30, seed=99)
+    dj, _ = dj_stream(other, [(0.0, 2.0, 1.0)], 14.0, seed=5)
+    m = Matcher(ref_f)
+    hits = [t for t, res in run(m, dj, 14.0) if res]
+    print(f"  locks on unrelated audio: {len(hits)}")
+    assert not hits, "locked onto unrelated audio"
 
 
 def main():
-    ref_audio = make_ref_audio()
-    ref_feats = extract(ref_audio)
-    print("ref feats:", ref_feats.shape)
-
-    offset, rate = 37.42, 1.03
-    dj_audio = make_dj_audio(ref_audio, offset, rate)
-    dj_feats = extract(dj_audio)
-
-    m = Matcher(ref_feats)
-    # feed 4s live window (search), then track in 0.5s steps
-    live = dj_feats[:400]
-    res = m.update(live, 4.0)
-    assert res, "search failed"
-    pos, r, score = res
-    expected_pos = offset + 4.0 * rate
-    print(f"search: pos={pos:.3f} expected={expected_pos:.3f} err={abs(pos-expected_pos)*1000:.0f}ms rate={r:.3f} score={score:.3f}")
-    assert abs(pos - expected_pos) < 0.08, "search offset error too large"
-    assert abs(r - rate) < 0.02, "search rate error too large"
-
-    now = 4.0
-    for step in range(8):
-        now += 0.5
-        end = int(now * 100)
-        live = dj_feats[end - 400:end]
-        res = m.update(live, now)
-        assert res, f"track lost at {now}s"
-        pos, r, score = res
-        expected_pos = offset + now * rate
-        print(f"track t={now:.1f}: pos={pos:.3f} expected={expected_pos:.3f} err={abs(pos-expected_pos)*1000:.0f}ms rate={r:.4f} score={score:.3f}")
-    assert abs(pos - expected_pos) < 0.05, "track offset error too large"
-    assert abs(r - rate) < 0.005, "track rate error too large"
-    print("PASS")
+    ref = make_ref_audio()
+    ref_f = extract(ref)
+    rep = ref.copy()
+    rep[50 * SR:60 * SR] = ref[10 * SR:20 * SR]
+    rep_f = extract(rep)
+    print("ref feats:", ref_f.shape)
+    failed = 0
+    for name, fn, args in [
+        ("lock and track (offset 37.42, rate 1.03)", scenario_lock_track, (ref, ref_f)),
+        ("hot cue jump 32s -> 55s", scenario_hot_cue, (ref, ref_f)),
+        ("tempo change 1.00 -> 1.04", scenario_tempo_change, (ref, ref_f)),
+        ("repeated section", scenario_repeat, (rep, rep_f)),
+        ("unrelated audio", scenario_unrelated, (ref_f,)),
+    ]:
+        print(name)
+        try:
+            fn(*args)
+            print("  PASS")
+        except AssertionError as e:
+            failed += 1
+            print("  FAIL:", e)
+    print("PASS" if not failed else f"{failed} FAILED")
+    sys.exit(1 if failed else 0)
 
 
 if __name__ == "__main__":

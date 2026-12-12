@@ -1,43 +1,54 @@
-"""Matcher: locate live DJ-audio features inside a reference timeline.
+"""Matcher: locate live DJ-audio features inside the MV reference timeline.
 
-Search stage: FFT cross-correlation over the whole reference at coarse
-resolution, for rate candidates 0.90-1.10. Track stage: local correlation
-around the predicted position at full resolution + alpha-beta filter.
-Positions are in seconds of the reference (MV) timeline; `pos` is the
-reference time corresponding to the *end* of the live window.
+Positions are seconds of the reference (MV) timeline; `pos` is the MV
+time of the newest live frame. Design (docs/phase5-lipsync-spec.md 9.3):
+
+- search: coarse features (25fps x 12 bands), normalized correlation over
+  the whole reference for rates 0.90-1.10. The live window grows with the
+  time since lock was lost (3 -> 10s). A candidate must clear a score and
+  a margin over the best position >1s away (repeated choruses), then be
+  confirmed by consecutive hits that agree in time (2, or 3 when the
+  margin is thin) before it locks. Failed searches back off.
+- track: fine features over the last 4s, +-0.3s around the prediction,
+  five rates near the current one, sub-frame peak; position and rate are
+  pulled toward the measurement. A miss is a weak score, a weak score in
+  the newest second only, or a far measurement; repeated misses fall
+  back to search.
+- jumps (DJ hot cue / loop): while tracking, a 2s coarse search at the
+  current rate runs every second; a clearly better position elsewhere,
+  confirmed twice, moves the lock there.
 """
 import numpy as np
 
-from features import coarse
+from features import FPS, CENTER_S, coarse, znorm
 
-FPS = 100.0
+CFPS = FPS / 4
 RATES = np.round(np.arange(0.90, 1.1001, 0.01), 2)
+SCORE_MIN = 0.12
+MARGIN_MIN = 0.04
+MARGIN_STRONG = 0.12
+AGREE_S = 0.15
+EXCLUDE_S = 1.0
+TRACK_WIN_S = 4.0
+TRACK_REACH_S = 0.3
+TAIL_S = 1.0
+JUMP_CHECK_S = 1.0
+JUMP_WIN_S = 2.0
+LOST_MISSES = 12
 
 
-def _corr_scores(ref, live):
-    """Normalized correlation of live (L,B) against ref (T,B) at all lags.
-    Returns scores (T-L+1,) in [-1,1] (sum over bands of per-band corr)."""
-    T, B = ref.shape
-    L = len(live)
-    if T < L or L == 0:
-        return np.zeros(0)
-    n = 1 << int(np.ceil(np.log2(T + L)))
-    score = np.zeros(T - L + 1)
-    for b in range(B):
-        fr = np.fft.rfft(ref[:, b], n)
-        fl = np.fft.rfft(live[::-1, b], n)
-        conv = np.fft.irfft(fr * fl, n)[L - 1:T]
-        score += conv
-    # live frames are unit-norm across bands; ref frames too -> the sum is
-    # already a cosine-like score per lag, averaged over the window:
-    return score / L
+def _fast_len(n):
+    m = 1
+    while m < n:
+        m <<= 1
+    return m
 
 
 def _resample(feats, rate):
-    """Stretch live features onto the reference timeline: at rate>1 the
-    DJ covers more reference time per second, so a live window of length
-    L corresponds to L*rate reference frames."""
-    n = max(1, int(round(len(feats) * rate)))
+    """Stretch a live window onto the reference timeline: at rate>1 the
+    DJ covers more reference time per second, so L live frames span
+    L*rate reference frames. The last frame stays the last frame."""
+    n = max(2, int(round(len(feats) * rate)))
     idx = np.linspace(0, len(feats) - 1, n)
     lo = np.floor(idx).astype(int)
     hi = np.minimum(lo + 1, len(feats) - 1)
@@ -45,97 +56,241 @@ def _resample(feats, rate):
     return (feats[lo] * (1 - w) + feats[hi] * w).astype(np.float32)
 
 
+def _corr(ref_fft, n, live, T):
+    """Correlation of live (L,B) against the reference whose per-band
+    FFTs (length n) are given; returns scores for lags 0..T-L."""
+    L, B = live.shape
+    if L == 0 or T < L:
+        return np.zeros(0)
+    fl = np.fft.rfft(live[::-1], n, axis=0)
+    conv = np.fft.irfft((ref_fft * fl).sum(axis=1), n)
+    return conv[L - 1:T] / (L * B)
+
+
+def _local_corr(seg, live):
+    """Direct correlation for a short reference segment."""
+    L = len(live)
+    T = len(seg)
+    if T < L:
+        return np.zeros(0)
+    n = _fast_len(T + L)
+    fr = np.fft.rfft(seg, n, axis=0)
+    fl = np.fft.rfft(live[::-1], n, axis=0)
+    conv = np.fft.irfft((fr * fl).sum(axis=1), n)
+    return conv[L - 1:T] / (L * live.shape[1])
+
+
 class Matcher:
     def __init__(self, ref_feats):
-        self.ref = ref_feats
-        self.ref_c = coarse(ref_feats)
+        self.ref = znorm(ref_feats.astype(np.float32))
+        self.ref_c = znorm(coarse(ref_feats.astype(np.float32)))
+        self.Tc = len(self.ref_c)
+        self.nc = _fast_len(self.Tc + int(10 * CFPS * 1.2) + 4)
+        self.ref_c_fft = np.fft.rfft(self.ref_c, self.nc, axis=0)
+        self.duration = len(self.ref) / FPS
         self.state = "search"
-        self.pos = 0.0      # reference time at live-window end
+        self.pos = 0.0
         self.rate = 1.0
         self.conf = 0.0
+        self.lock_score = 0.0
+        self.tail_lock = None
+        self.misses = 0
+        self.lost_at = None
+        self.next_search_at = -1e9
+        self.fails = 0
+        self.pending = None       # search candidate awaiting confirmation
+        self.jump_pending = None  # jump candidate while tracking
+        self.last_jump_check = -1e9
         self._last_t = None
 
-    def search(self, live_feats):
-        live_c = coarse(live_feats)
-        if len(live_c) < 50 or len(self.ref_c) < len(live_c):
+    # ---------- coarse search ----------
+    def _coarse_window(self, live, seconds):
+        n = int(seconds * FPS) // 4 * 4
+        w = live[-n:] if len(live) >= n else live[len(live) % 4:]
+        return coarse(w)
+
+    def _scan(self, live_c, rates):
+        """Best (score, end_pos, rate) and margin over positions >1s away."""
+        per = []
+        for r in rates:
+            lr = znorm(_resample(live_c, float(r)))
+            s = _corr(self.ref_c_fft, self.nc, lr, self.Tc)
+            if len(s):
+                per.append((float(r), s, len(lr)))
+        if not per:
             return None
-        per_rate = []
-        for rate in RATES:
-            live_r = _resample(live_c, rate)
-            scores = _corr_scores(self.ref_c, live_r)
-            if len(scores) == 0:
-                continue
-            per_rate.append((float(rate), scores, len(live_r)))
-        if not per_rate:
-            return None
-        # Global best; margin is measured against the best score at a
-        # *different position* (>1s away), since adjacent rates always
-        # score similarly at the true position.
         best = None
-        for rate, scores, live_len in per_rate:
-            lag = int(np.argmax(scores))
-            if best is None or scores[lag] > best[0]:
-                best = (float(scores[lag]), lag, rate, live_len)
-        score, lag, rate, live_len = best
-        second = 0.0
-        for _, scores, _ in per_rate:
-            masked = scores.copy()
-            lo = max(0, lag - 25); hi = min(len(masked), lag + 26)
-            masked[lo:hi] = -1.0
-            if len(masked):
-                second = max(second, float(masked.max()))
-        if score < 0.12 or score - second < 0.04:
-            self.conf = score
+        for r, s, L in per:
+            k = int(np.argmax(s))
+            if best is None or s[k] > best[0]:
+                best = (float(s[k]), k, r, L)
+        score, k, r, L = best
+        ex = int(EXCLUDE_S * CFPS)
+        second = -1.0
+        for _, s, _ in per:
+            m = s.copy()
+            m[max(0, k - ex):k + ex + 1] = -1.0
+            second = max(second, float(m.max()))
+        # The last coarse frame averages fine frames ending at the newest
+        # one: its centre is 1.5 fine frames earlier.
+        end_pos = ((k + L - 1) * 4 + 1.5) / FPS + CENTER_S + 1.5 / FPS * r
+        return score, end_pos, r, score - second, per, k, L
+
+    def _search(self, live, now):
+        lost_for = 0.0 if self.lost_at is None else now - self.lost_at
+        win = float(np.clip(lost_for + 2.0, 3.0, 10.0))
+        live_c = self._coarse_window(live, win)
+        if len(live_c) < 3 * CFPS:
             return None
-        # coarse lag -> seconds: lag frames at 25fps, window end position
-        pos = (lag + live_len) / 25.0
-        self.pos, self.rate, self.conf = pos, rate, score
-        self.state = "track"
-        return pos, rate, score
-
-    def track(self, live_feats, dt):
-        if self.state != "track":
-            return self.search(live_feats)
-        pred = self.pos + self.rate * dt
-        # Stretch the live window onto the reference timeline at the
-        # current rate estimate, so correlation is not smeared by drift.
-        live_r = _resample(live_feats, self.rate)
-        L = len(live_r)
-        center = int(pred * FPS)
-        lo = max(0, center - L - 60)
-        hi = min(len(self.ref), center + 60)
-        if hi - lo < L:
-            self.state = "search"
-            return self.search(live_feats)
-        scores = _corr_scores(self.ref[lo:hi], live_r)
-        if len(scores) == 0:
-            self.state = "search"
-            return self.search(live_feats)
-        lag = int(np.argmax(scores))
-        score = float(scores[lag])
-        # parabolic interpolation for sub-frame offset
-        off = 0.0
-        if 0 < lag < len(scores) - 1:
-            a, b, c = scores[lag - 1], scores[lag], scores[lag + 1]
-            denom = (a - 2 * b + c)
-            if abs(denom) > 1e-9:
-                off = 0.5 * (a - c) / denom
-        meas = (lo + lag + off + L) / FPS
-        if score < 0.08:
-            self.state = "search"
-            self.conf = score
-            return self.search(live_feats)
-        # alpha-beta filter; rate step is bounded per update so 10Hz
-        # updates do not amplify measurement noise into rate railing.
-        resid = meas - pred
-        self.pos = pred + 0.4 * resid
-        if dt > 0:
-            self.rate += float(np.clip(0.06 * resid, -0.003, 0.003))
-            self.rate = float(np.clip(self.rate, 0.85, 1.15))
+        res = self._scan(live_c, RATES)
+        if res is None:
+            return None
+        score, pos, rate, margin = res[:4]
+        if score < SCORE_MIN or margin < MARGIN_MIN:
+            self.conf = max(0.0, score)
+            self.fails += 1
+            self.next_search_at = now + min(1.0, 0.5 * 1.5 ** self.fails)
+            return None
+        self.fails = 0
+        p = self.pending
+        if p and abs(pos - (p["pos"] + p["rate"] * (now - p["t"]))) < AGREE_S:
+            p.update(pos=pos, rate=rate, t=now, hits=p["hits"] + 1,
+                     need=min(p["need"], 2 if margin >= MARGIN_STRONG else 3), score=score)
+        else:
+            p = self.pending = {"pos": pos, "rate": rate, "t": now, "hits": 1,
+                                "need": 2 if margin >= MARGIN_STRONG else 3, "score": score}
         self.conf = score
-        return self.pos, self.rate, score
+        if p["hits"] < p["need"]:
+            return None
+        # Confirmed: lock.
+        self.pending = None
+        self.state = "track"
+        self.pos, self.rate = p["pos"], p["rate"]
+        self.lock_score, self.tail_lock = score, None
+        self.misses = 0
+        self.lost_at = None
+        self.last_jump_check = now
+        return self.pos, self.rate, self.conf
 
+    # ---------- fine tracking ----------
+    def _measure(self, live, pred, rate):
+        win = live[-int(TRACK_WIN_S * FPS):]
+        reach = int(TRACK_REACH_S * FPS)
+        best = None
+        for r in (rate - 0.01, rate - 0.005, rate, rate + 0.005, rate + 0.01):
+            lr = znorm(_resample(win, r))
+            L = len(lr)
+            end = int(round((pred - CENTER_S) * FPS))
+            lo, hi = end - L + 1 - reach, end + 1 + reach
+            if lo < 0 or hi > len(self.ref):
+                continue
+            s = _local_corr(self.ref[lo:hi], lr)
+            if not len(s):
+                continue
+            k = int(np.argmax(s))
+            if best is None or s[k] > best[0]:
+                best = (float(s[k]), k, r, lo, L, s, lr)
+        if best is None:
+            return None
+        score, k, r, lo, L, s, lr = best
+        off = 0.0
+        if 0 < k < len(s) - 1:
+            a, b, c = s[k - 1], s[k], s[k + 1]
+            den = a - 2 * b + c
+            if den < 0:
+                off = float(np.clip(0.5 * (a - c) / den, -0.5, 0.5))
+        meas = (lo + k + off + L - 1) / FPS + CENTER_S
+        nt = min(L, int(TAIL_S * FPS))
+        seg = self.ref[lo + k + L - nt:lo + k + L]
+        tail = float((seg * lr[-nt:]).sum() / (nt * lr.shape[1])) if len(seg) == nt else 0.0
+        return score, meas, r, tail
+
+    def _track(self, live, now, dt):
+        pred = self.pos + self.rate * dt
+        m = self._measure(live, pred, self.rate) if dt >= 0 else None
+        miss = m is None
+        if m:
+            score, meas, best_r, tail = m
+            miss = (score < max(0.08, 0.45 * self.lock_score)
+                    or (self.tail_lock is not None and tail < max(0.05, 0.35 * self.tail_lock))
+                    or abs(meas - pred) > 0.5)
+        if not miss:
+            resid = meas - pred
+            self.pos = pred + 0.5 * resid
+            if dt > 0:
+                self.rate += 0.08 * resid / max(dt, 0.1) + 0.1 * (best_r - self.rate)
+                self.rate = float(np.clip(self.rate, 0.85, 1.15))
+            self.lock_score = 0.95 * self.lock_score + 0.05 * score
+            self.tail_lock = tail if self.tail_lock is None else 0.9 * self.tail_lock + 0.1 * tail
+            self.conf = 0.8 * self.conf + 0.2 * score
+            self.misses = 0
+            return
+        self.pos = pred
+        self.conf *= 0.8
+        self.misses += 1
+        if self.misses > LOST_MISSES:
+            self.state = "search"
+            self.lost_at = now
+            self.pending = None
+            self.next_search_at = now
+
+    def _jump_check(self, live, now):
+        """A DJ hot cue / loop: is there a clearly better place elsewhere?"""
+        self.last_jump_check = now
+        live_c = self._coarse_window(live, JUMP_WIN_S)
+        if len(live_c) < JUMP_WIN_S * CFPS * 0.8:
+            return
+        res = self._scan(live_c, [self.rate])
+        if res is None:
+            return
+        score, pos, _, _, per, k, L = res
+        if abs(pos - self.pos) < 0.5:
+            self.jump_pending = None
+            return
+        # best score near the current lock, for comparison
+        s = per[0][1]
+        here_k = int(round(((self.pos - CENTER_S - 1.5 / FPS * self.rate) * FPS - 1.5) / 4)) - (L - 1)
+        ex = int(0.5 * CFPS)
+        lo, hi = max(0, here_k - ex), min(len(s), here_k + ex + 1)
+        here = float(s[lo:hi].max()) if hi > lo else -1.0
+        if score < SCORE_MIN or score < here + 0.15:
+            self.jump_pending = None
+            return
+        j = self.jump_pending
+        if j and abs(pos - (j["pos"] + self.rate * (now - j["t"]))) < AGREE_S:
+            self.pending = None
+            self.jump_pending = None
+            self.pos = pos
+            self.misses = 0
+            self.tail_lock = None
+            self.conf = max(self.conf, score)
+        else:
+            self.jump_pending = {"pos": pos, "t": now}
+
+    # ---------- entry point ----------
     def update(self, live_feats, now):
+        """live_feats: up to ~12s of features whose last frame is `now`.
+        Returns (pos, rate, conf) while tracking, else None."""
         dt = 0.0 if self._last_t is None else now - self._last_t
         self._last_t = now
-        return self.track(live_feats, dt)
+        if self.state == "track":
+            self._track(live_feats, now, dt)
+            if self.state == "track" and now - self.last_jump_check >= JUMP_CHECK_S:
+                self._jump_check(live_feats, now)
+            if self.state == "track":
+                return self.pos, self.rate, self.conf
+            return None
+        if self.lost_at is None:
+            self.lost_at = now
+        if now < self.next_search_at:
+            return None
+        return self._search(live_feats, now)
+
+    def relock(self, now=None):
+        """Forget the lock (manual operation on the deck): search again."""
+        self.state = "search"
+        self.pending = None
+        self.jump_pending = None
+        self.lost_at = now
+        self.next_search_at = -1e9
+        self.fails = 0

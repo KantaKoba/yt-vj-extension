@@ -80,7 +80,7 @@ function holdToFire(btn, fn) {
 // measured and restored on LOAD, so a reused MV needs no re-tapping.
 function saveDeckPrefs(d) {
   if (!d.id) return;
-  chrome.storage.local.set({ ["v_" + d.id]: { sourceBpm: d.sourceBpm, phaseRef: d.phaseRef, cues: d.cues } });
+  chrome.storage.local.set({ ["v_" + d.id]: { sourceBpm: d.sourceBpm, phaseRef: d.phaseRef, cues: d.cues, lsOffset: d.lsOffset || 0 } });
 }
 function makeDeck(i) {
   const d = {
@@ -115,7 +115,10 @@ function makeDeck(i) {
       <span class="beatInd" title="今の拍（左端が1拍目）"><i class="b1"></i><i></i><i></i><i></i></span>
       <button data-act="beatreset" title="押した瞬間を1拍目にする（シーク・速度変更はしない）">拍リセット</button></div>
     <div class="row"><button data-act="lipsync" title="DJ出音にMVを自動追従させる（LipSyncブリッジが必要）">LIPSYNC OFF</button>
-      <span class="lsState">-</span><span class="lsConf"><i></i></span></div>
+      <span class="lsState">-</span><span class="lsConf"><i></i></span>
+      <span class="lsAssist" title="DJ が今の速度設定よりどれだけ速い／遅いか（BPM を揃え直す目安）"></span>
+      <span class="lsOfs" title="この動画のずらし量（Z / X、Shift で細かく）">OFS +0.00s</span>
+      <button data-act="lstap" title="今の映像が合っている瞬間に押すと、ずらし量をそこに合わせる">TAP OFS</button></div>
     <div class="row">速度微調整 <input type="range" min="50" max="150" value="100" data-trim list="ticks100"><span class="trimVal">100%</span>
       <button data-act="trimreset" title="微調整を100%に戻す">リセット</button></div>
     <div class="row transport"><button data-n="-5000">-5s</button><button data-n="-1000">-1s</button><button data-n="-100">-0.1s</button>
@@ -207,6 +210,9 @@ function makeDeck(i) {
   d.lsStateEl = el.querySelector(".lsState");
   d.lsConfFill = el.querySelector(".lsConf i");
   d.lsBtn.onclick = () => toggleLipsync(i);
+  d.lsAssistEl = el.querySelector(".lsAssist");
+  d.lsOfsEl = el.querySelector(".lsOfs");
+  el.querySelector('[data-act="lstap"]').onclick = () => lsTapOffset(i);
   el.querySelector("h3").onclick = () => selectDeck(i);
   el.querySelector("h3").title = "クリックで拡大／もう一度で戻す";
   el.querySelector(".title").onclick = () => selectDeck(i);
@@ -410,6 +416,7 @@ async function loadDeck(i, raw) {
   // A new video starts with its own bar-head phase (0 until tapped).
   d.phaseRef = pref && pref.phaseRef || 0;
   d.cues = pref && pref.cues || {};
+  d.lsOffset = pref && pref.lsOffset || 0;
   if (pref) { d.sourceBpm = pref.sourceBpm || d.sourceBpm; d.srcInput.value = d.sourceBpm; }
   d.sync = { id, currentTime: 0, baseTime: Date.now(), rate: effRate(d), paused: false, duration: 0, volume: d.volume, muted: d.muted, ccOn: d.ccOn, fx: d.fx, loop: null, loopStart: 0, loopEnd: 0 };
   d._freshLoad = true;
@@ -425,7 +432,9 @@ async function loadDeck(i, raw) {
   d.rateEl.textContent = effRate(d).toFixed(4) + "x";
   sendState();
   d.statusEl.textContent = "ロード完了";
-  if (lsArmed()) { lsSend({ type: "prefetch", id }); if (i === lsTarget) lsSend({ type: "video", id }); }
+  lsSend({ type: "prefetch", id });
+  if (i === lsTarget) { lsSend({ type: "video", id }); lsSend({ type: "relock" }); }
+  lsShowState();
 }
 // History (A9): pinned entries stay on top and are never trimmed by the
 // 100-entry cap or by "clear"; each entry shows the video's thumbnail
@@ -685,111 +694,179 @@ function monSeekUnfreeze(i) {
 }
 
 // ---- LipSync (audio-matching sync via local bridge) ----
-// The bridge (lipsync-bridge/bridge.py) matches DJ output audio against
-// the MV reference and streams a 30Hz clock. While tracking with enough
-// confidence the clock is master: syncData.rate follows it and position
-// rebases only when the error is meaningful, so the sync engine's own
-// rate-bending just absorbs residuals. Low confidence leaves syncData
-// untouched (manual SYNC keeps working).
+// docs/phase5-lipsync-spec.md 9. The bridge (lipsync-bridge/, on this PC)
+// hears the DJ through an input device, matches it against the MV's own
+// audio and streams a 30Hz clock: the MV time being heard now. Roles:
+// the human sets the BPM (TAP BPM / SYNC / trim = the base rate); the
+// clock only fixes the position (seek beyond 0.6s, confirmed twice) and
+// assists the tempo by trimming the rate within +-8% of the base (P
+// control with a 12ms dead zone). Low confidence never touches the deck.
+const LS_JUMP_S = 0.6, LS_DEAD_S = 0.012, LS_KP = 0.6, LS_MAX_CORR = 0.08, LS_MIN_CONF = 0.4;
 let lsWs = null, lsTarget = -1, lsHoldUntil = 0, lsLastClockAt = 0;
-let lsCalibMs = 0, lsLastPosRebase = 0, lsJumpCount = 0, lsRateSmooth = 1;
+let lsCalibMs = 0, lsJumpCount = 0, lsLastRateAt = 0, lsAssisting = false, lsDjPct = null;
+let lsLast = null;          // newest clock {pos, rate, at, state}
+const lsRefs = {};          // video id -> {state, code, msg}
 function lsArmed() { return lsTarget >= 0; }
 function lsSend(o) { if (lsWs && lsWs.readyState === 1) lsWs.send(JSON.stringify(o)); }
 function lsSetDot(s) { const el = document.querySelector("#lsDot"); if (el) el.className = "lsDot " + s; }
+// Always try to reach the bridge (quietly, every 5s): references are
+// prefetched for every LOADed deck before LIPSYNC is switched on.
 function lsConnect() {
   if (lsWs) return;
   try { lsWs = new WebSocket("ws://127.0.0.1:8765"); } catch (e) { lsWs = null; return; }
   lsWs.onopen = () => {
     lsSetDot("on");
-    lsSend({ type: "subscribe" });
+    lsSend({ type: "devices" });
+    decks.forEach(d => { if (d.id) lsSend({ type: "prefetch", id: d.id }); });
     const d = decks[lsTarget];
-    if (d && d.id) lsSend({ type: "video", id: d.id });
+    if (d && d.id) { lsSend({ type: "video", id: d.id }); lsSend({ type: "relock" }); }
   };
   lsWs.onmessage = ev => {
-    try {
-      const m = JSON.parse(ev.data);
-      if (m.type === "clock") lsOnClock(m);
-      else if (m.type === "status") { const d = decks[lsTarget]; if (d) d.lsStateEl.textContent = m.msg; }
-    } catch (e) {}
+    let m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+    if (m.type === "clock") lsOnClock(m);
+    else if (m.type === "ref") { lsRefs[m.id] = { state: m.state, code: m.code, msg: m.msg }; lsShowState(); }
+    else if (m.type === "level") lsShowLevel(m);
+    else if (m.type === "devices") lsShowDevices(m);
   };
-  lsWs.onclose = () => { lsWs = null; lsSetDot("off"); if (lsArmed()) setTimeout(lsConnect, 3000); };
+  lsWs.onclose = () => { lsWs = null; lsSetDot("off"); lsShowState(); };
   lsWs.onerror = () => { try { lsWs.close(); } catch (e) {} };
+}
+setInterval(lsConnect, 5000);
+lsConnect();
+const LS_REF_ERR = { age: "年齢制限で取得できない", unavailable: "動画を取得できない", ytdlp: "yt-dlp を更新して", runtime: "Deno（JS実行環境）が必要", other: "取得失敗" };
+// Deck line: what the LIPSYNC deck is doing, in words.
+function lsShowState() {
+  decks.forEach((d, i) => {
+    if (!d.lsStateEl) return;
+    let t = "-";
+    if (i === lsTarget) {
+      const r = d.id && lsRefs[d.id];
+      if (!lsWs) t = "ブリッジ未接続";
+      else if (lsLastClockAt && Date.now() - lsLastClockAt > 1500) t = "ブリッジ喪失";
+      else if (!r || r.state === "loading") t = "MV音声を解析中…";
+      else if (r.state === "error") t = "参照: " + (LS_REF_ERR[r.code] || LS_REF_ERR.other);
+      else if (!lsLast || lsLast.state === "wait") t = "照合待ち";
+      else if (lsLast.state === "track") t = lsLast.playing ? "追従中" : "DJ停止中";
+      else t = "音声を照合中…";
+    }
+    setTxt(d.lsStateEl, t);
+    if (d.lsAssistEl) setTxt(d.lsAssistEl, i === lsTarget && lsDjPct != null && lsLast && lsLast.state === "track" ? `DJ ${lsDjPct >= 0 ? "+" : ""}${lsDjPct.toFixed(1)}%` : "");
+    if (d.lsOfsEl) setTxt(d.lsOfsEl, `OFS ${(d.lsOffset || 0) >= 0 ? "+" : ""}${(d.lsOffset || 0).toFixed(2)}s`);
+  });
 }
 function lsSetTarget(i) {
   decks.forEach((x, j) => {
     x.lipsync = j === i;
     if (x.lsBtn) { x.lsBtn.textContent = x.lipsync ? "LIPSYNC ON" : "LIPSYNC OFF"; x.lsBtn.classList.toggle("active", x.lipsync); }
-    if (!x.lipsync && x.lsStateEl) x.lsStateEl.textContent = "-";
+    if (!x.lipsync && x.lsConfFill) x.lsConfFill.style.width = "0%";
   });
   lsTarget = i;
   lsHoldUntil = Date.now() + 500; // ignore stale clocks from the old target
-  lsJumpCount = 0;
-  lsRateSmooth = decks[i] ? decks[i].sync.rate : 1;
+  lsJumpCount = 0; lsLast = null; lsDjPct = null;
   const d = decks[i];
-  if (d) { d.lsStateEl.textContent = "接続中…"; if (d.id) lsSend({ type: "video", id: d.id }); }
+  if (d && d.id) { lsSend({ type: "video", id: d.id }); lsSend({ type: "relock" }); }
+  lsShowState();
+}
+// Back to the human's rate when LipSync stops assisting.
+function lsRestoreBase(d) {
+  if (lsAssisting && d && d.sync.id) { rebase(d, { rate: effRate(d) }); sendStateSoon(); }
+  lsAssisting = false;
 }
 function toggleLipsync(i) {
   if (lsTarget === i) {
-    lsTarget = -1;
-    const d = decks[i];
-    d.lipsync = false;
-    d.lsBtn.textContent = "LIPSYNC OFF"; d.lsBtn.classList.remove("active");
-    d.lsStateEl.textContent = "-"; d.lsConfFill.style.width = "0%";
-    if (lsWs) { lsWs.close(); lsWs = null; }
-    lsSetDot("off");
+    lsRestoreBase(decks[i]);
+    lsSetTarget(-1);
     return;
   }
+  if (lsTarget >= 0) lsRestoreBase(decks[lsTarget]);
   lsSetTarget(i);
   lsConnect();
 }
 function lsManual(i) {
   // Manual transport ops win briefly; ask the bridge to re-search.
-  if (i === lsTarget) { lsHoldUntil = Date.now() + 3000; lsSend({ type: "relock" }); }
+  if (i === lsTarget) { lsHoldUntil = Date.now() + 3000; lsJumpCount = 0; lsSend({ type: "relock" }); }
 }
 function lsOnClock(m) {
-  lsLastClockAt = Date.now();
+  const now = Date.now();
+  lsLastClockAt = now;
+  lsLast = { pos: m.pos, rate: m.rate, at: now, state: m.state, playing: m.playing };
   const d = decks[lsTarget];
   if (!d || !d.id) return;
-  const now = Date.now();
   d.lsConfFill.style.width = Math.round(Math.min(1, m.conf || 0) * 100) + "%";
-  d.lsStateEl.textContent = m.state === "track" ? (m.playing ? "追従中" : "DJ停止中") : "探索中…";
-  if (now < lsHoldUntil) return;
-  if (m.state !== "track" || (m.conf || 0) < 0.4) return;
-  const target = m.pos + lsCalibMs / 1000;
+  const base = effRate(d);
+  if (m.state === "track" && m.rate > 0) {
+    const pct = (m.rate / base - 1) * 100;
+    lsDjPct = lsDjPct == null ? pct : lsDjPct + (pct - lsDjPct) * 0.1;
+  }
+  if (now < lsHoldUntil || m.hold || m.state !== "track" || (m.conf || 0) < LS_MIN_CONF) {
+    lsJumpCount = 0;
+    lsRestoreBase(d);
+    return;
+  }
+  const target = m.pos + lsCalibMs / 1000 + (d.lsOffset || 0);
   if (!m.playing) {
     if (!d.sync.paused) { rebase(d, { paused: true }); sendState(); }
     return;
   }
-  const err = target - ytvjExpected(d.sync, now);
-  lsRateSmooth += (m.rate - lsRateSmooth) * 0.3;
-  const rateT = lsRateSmooth * (d.trim / 100);
-  if (Math.abs(err) > 0.6) {
-    // Require two consecutive clocks agreeing on a big jump, so one
-    // noisy correlation peak cannot yank the deck.
+  const err = ytvjExpected(d.sync, now) - target; // >0: the video is ahead
+  if (Math.abs(err) > LS_JUMP_S) {
+    // Two consecutive clocks must agree on a big jump, so one noisy
+    // correlation peak cannot yank the deck.
     if (++lsJumpCount < 2) return;
     lsJumpCount = 0;
-    rebase(d, { currentTime: Math.max(0, target), rate: rateT, paused: false });
+    rebase(d, { currentTime: Math.max(0, target), rate: base, paused: false });
+    lsAssisting = false;
     sendState();
-    lsLastPosRebase = now;
     return;
   }
   lsJumpCount = 0;
-  let patch = null;
-  if (d.sync.paused) patch = { paused: false };
-  if (Math.abs(d.sync.rate - rateT) > 0.002) patch = Object.assign({}, patch, { rate: rateT });
-  if (Math.abs(err) > 0.08 && now - lsLastPosRebase >= 1000) {
-    patch = Object.assign({}, patch, { currentTime: Math.max(0, target) });
-    lsLastPosRebase = now;
-  }
-  if (patch) { rebase(d, patch); sendStateSoon(); }
+  const e = Math.abs(err) <= LS_DEAD_S ? 0 : err - Math.sign(err) * LS_DEAD_S;
+  const corr = Math.max(-LS_MAX_CORR, Math.min(LS_MAX_CORR, -LS_KP * e));
+  const rate = base * (1 + corr);
+  const patch = {};
+  if (d.sync.paused) patch.paused = false;
+  if (Math.abs(rate - d.sync.rate) > 0.0015 && now - lsLastRateAt >= 100) { patch.rate = rate; lsLastRateAt = now; }
+  if (Object.keys(patch).length) { rebase(d, patch); sendStateSoon(); lsAssisting = corr !== 0; }
 }
+// Offset per video: Z/X (+-0.1s, Shift +-0.02s) or TAP OFS ("the video is
+// right now"). Saved with the video's BPM and bar head.
+function lsNudgeOffset(delta) {
+  const d = decks[lsTarget];
+  if (!d || !d.id) return;
+  d.lsOffset = Math.round(((d.lsOffset || 0) + delta) * 1000) / 1000;
+  saveDeckPrefs(d);
+  lsShowState();
+}
+function lsTapOffset(i) {
+  const d = decks[i];
+  if (i !== lsTarget || !d.id || !lsLast || lsLast.state !== "track" || Date.now() - lsLast.at > 1000) return false;
+  const now = Date.now();
+  const heard = lsLast.pos + lsLast.rate * (now - lsLast.at) / 1000;
+  d.lsOffset = Math.round((ytvjExpected(d.sync, now) - heard - lsCalibMs / 1000) * 1000) / 1000;
+  saveDeckPrefs(d);
+  lsShowState();
+  return true;
+}
+// Input device and level (the 詳細 menu).
+function lsShowDevices(m) {
+  const sel = $("#lsDevice");
+  if (!sel) return;
+  sel.innerHTML = `<option value="">既定の入力</option>` + (m.list || []).map(x => `<option value="${x.id}">${String(x.name).replace(/[<&>"]/g, "")}${x.default ? "（既定）" : ""}</option>`).join("");
+  sel.value = m.current == null ? "" : String(m.current);
+  setTxt($("#lsDevErr"), m.error ? "入力: " + m.error : "");
+}
+function lsShowLevel(m) {
+  const fill = $("#lsLevel i");
+  if (fill) fill.style.transform = `scaleX(${Math.max(0, Math.min(1, (m.db + 60) / 60))})`;
+  setTxt($("#lsLevelText"), m.silent ? "無音" : m.quiet ? "音が小さい" : `${Math.round(m.db)} dB`);
+  const t = $("#lsLevelText"); if (t) t.classList.toggle("warn", !!(m.silent || m.quiet));
+}
+$("#lsDevice").addEventListener("change", e => lsSend({ type: "device", id: e.target.value === "" ? null : +e.target.value }));
 setInterval(() => {
-  if (!lsArmed()) return;
-  if (lsWs && lsWs.readyState === 1 && lsLastClockAt && Date.now() - lsLastClockAt > 1500) {
-    lsSetDot("lost");
-    const d = decks[lsTarget];
-    if (d) d.lsStateEl.textContent = "ブリッジ喪失";
-  } else if (lsWs && lsWs.readyState === 1) lsSetDot("on");
+  if (!lsWs) return;
+  const lost = lsArmed() && lsLastClockAt && Date.now() - lsLastClockAt > 1500;
+  lsSetDot(lost ? "lost" : "on");
+  lsShowState();
 }, 1000);
 chrome.storage.local.get("lsCalibMs").then(s => {
   lsCalibMs = s.lsCalibMs || 0;
@@ -861,6 +938,8 @@ document.addEventListener("keydown", e => {
   else if (e.key.toLowerCase() === "t") $("#tapBtn").click();
   else if (e.key.toLowerCase() === "h") $("#historyDrawer").classList.toggle("open");
   else if (e.key === "/") { e.preventDefault(); openSearchWindow(); }
+  else if (e.key.toLowerCase() === "z") lsNudgeOffset(e.shiftKey ? -0.02 : -0.1);
+  else if (e.key.toLowerCase() === "x") lsNudgeOffset(e.shiftKey ? 0.02 : 0.1);
   else if (e.key === "?") $("#keyHelp").classList.toggle("open");
 });
 
@@ -1225,7 +1304,8 @@ function infoTick() {
   setDd($("#sysOut"), outOn ? "ONLINE" : "NO SIGNAL", outOn);
   setDd($("#sysPv"), previewOn ? pvFps + " FPS" : "OFF", previewOn);
   const ls = $("#lsDot").classList.contains("on");
-  setDd($("#sysLs"), ls ? "LINKED" : "OFF", ls);
+  const lsTrack = ls && lsArmed() && lsLast && lsLast.state === "track" && now - lsLast.at < 1500;
+  setDd($("#sysLs"), lsTrack ? "TRACK D" + pad2(lsTarget + 1) : ls ? "LINKED" : "OFF", ls);
   setDd($("#sysAct"), vis.join(" + ") || "—");
   setDd($("#sysKey"), "DECK " + pad2(activeDeck + 1));
   setDd($("#sysBo"), blackout ? "ON" : "OFF", blackout);
