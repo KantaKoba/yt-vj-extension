@@ -68,6 +68,11 @@ jobs:
           if (-not $m.allowed_origins.Count) { throw "no origin registered" }
           Write-Host "registered: $($m.allowed_origins -join ', ') -> $($m.path)"
 
+      - name: Playlist listing through the build (network; informative only)
+        continue-on-error: true
+        run: |
+          .\dist\ytvj-lipsync\ytvj-lipsync.exe --list-playlist "https://www.youtube.com/playlist?list=PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI"
+
       - name: Package
         run: |
           Copy-Item README.md dist\ytvj-lipsync\

@@ -113,6 +113,14 @@ def scenario_pool_list():
     one = tools.parse_playlist_json('{"id":"eeeeeeeeeee","title":"E"}')
     print(f"  pool persisted; playlist entries {pl}; single {one}")
     assert pl == [("ccccccccccc", "C"), ("ddddddddddd", "D")] and one == [("eeeeeeeeeee", "E")]
+    # A Mix (endless auto playlist) is refused before any network access.
+    try:
+        tools.list_playlist("https://www.youtube.com/watch?v=kJQP7kiw5Fk&list=RDkJQP7kiw5Fk")
+        mix = None
+    except tools.RefError as e:
+        mix = e.code
+    assert mix == "mix", mix
+    assert tools.classify_ytdlp_error("ERROR: [youtube:tab] PLx: The playlist does not exist.") == "unavailable"
 
 
 def main():
