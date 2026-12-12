@@ -211,6 +211,7 @@ function makeDeck(i) {
   d.toggleBtn = el.querySelector('[data-act="toggle"]');
   d.toggleBtn.onpointerdown = () => playPause(i, d.sync.paused);
   holdToFire(el.querySelector('[data-act="eject"]'), () => ejectDeck(i));
+  wireDeckDrop(d, i);
   el.querySelector('[data-act="beatreset"]').onclick = () => beatReset(i);
   d.beatEls = [...el.querySelectorAll(".beatInd i")];
   holdToFire(el.querySelector('[data-act="reloadmon"]'), () => { d.engine.reload(); bc.postMessage({ t: "reloadDeck", deck: i }); });
@@ -845,6 +846,7 @@ document.addEventListener("keydown", e => {
   else if (e.key.toLowerCase() === "m") toggleMute(i);
   else if (e.key.toLowerCase() === "t") $("#tapBtn").click();
   else if (e.key.toLowerCase() === "h") $("#historyDrawer").classList.toggle("open");
+  else if (e.key === "/") { e.preventDefault(); openSearchWindow(); }
   else if (e.key === "?") $("#keyHelp").classList.toggle("open");
 });
 
@@ -1020,6 +1022,54 @@ $("#previewBtn").onclick = () => {
   applyPreviewState();
 };
 $("#historyBtn").onclick = () => $("#historyDrawer").classList.toggle("open");
+
+// ---- Search window (docs/search-window-spec.md) ----
+// YouTube opens in its own popup beside the console (the console stays
+// as it is, e.g. fullscreen); the background worker keeps it single,
+// muted, and injects the D1-D4 send bar into it.
+async function openSearchWindow() {
+  let bounds = null;
+  try { const w = await chrome.windows.getCurrent(); bounds = { left: w.left, top: w.top, width: w.width, height: w.height }; } catch (e) {}
+  chrome.runtime.sendMessage({ t: "ytvjOpenSearch", bounds }).catch(() => {});
+}
+$("#searchBtn").onclick = openSearchWindow;
+const YT_ID = /^[\w-]{11}$/;
+function loadFromSearch(i, id) {
+  const d = decks[i];
+  if (!d || !YT_ID.test(id)) return false;
+  d.urlInput.value = "https://www.youtube.com/watch?v=" + id;
+  loadDeck(i, d.urlInput.value);
+  return true;
+}
+chrome.runtime.onMessage.addListener((m, sender, sendResponse) => {
+  if (m && m.t === "ytvjSearchLoad") { sendResponse({ ok: loadFromSearch(+m.deck, String(m.id || "")) }); }
+  return false;
+});
+// Drag a YouTube link or thumbnail onto a deck. Only text that yields a
+// YouTube video id is taken; anything else is left alone.
+function ytIdFromText(t) {
+  const m = String(t || "").match(/^https?:\/\/(?:www\.|m\.)?(?:youtube\.com\/(?:watch\?(?:[^#\s]*&)?v=|shorts\/|embed\/)|youtu\.be\/)([\w-]{11})/);
+  return m ? m[1] : null;
+}
+function dropText(dt) { return (dt.getData("text/uri-list") || "").split(/\r?\n/).find(l => l && !l.startsWith("#")) || dt.getData("text/plain"); }
+function wireDeckDrop(d, i) {
+  d.el.addEventListener("dragover", e => {
+    const types = [...(e.dataTransfer && e.dataTransfer.types || [])];
+    if (!types.includes("text/uri-list") && !types.includes("text/plain")) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+    d.el.classList.add("drop-target");
+  });
+  d.el.addEventListener("dragleave", e => { if (!d.el.contains(e.relatedTarget)) d.el.classList.remove("drop-target"); });
+  d.el.addEventListener("drop", e => {
+    d.el.classList.remove("drop-target");
+    const id = ytIdFromText(dropText(e.dataTransfer));
+    if (!id) return;
+    e.preventDefault();
+    loadFromSearch(i, id);
+  });
+}
+
 $("#histClose").onclick = () => $("#historyDrawer").classList.remove("open");
 $("#histClear").onclick = () => { history = history.filter(h => h.pinned); saveHistory(); };
 $("#keyHelpBtn").onclick = () => $("#keyHelp").classList.toggle("open");

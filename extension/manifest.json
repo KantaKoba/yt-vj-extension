@@ -31,7 +31,8 @@
     "storage",
     "tabs",
     "declarativeNetRequestWithHostAccess",
-    "system.display"
+    "system.display",
+    "scripting"
   ],
   "version": "6.9.0",
   "declarative_net_request": {

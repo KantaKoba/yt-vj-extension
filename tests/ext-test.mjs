@@ -52,6 +52,18 @@ await ctx.route("**://www.youtube-nocookie.com/mock-media.webm", route => {
 });
 // History thumbnails: never reach the network from tests.
 await ctx.route("**://i.ytimg.com/**", route => route.fulfill({ contentType: "image/png", body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64") }));
+// Search window: youtube.com pages (not oembed / embed) are served by a
+// mock with thumbnail links and a watch page, so the send bar can be
+// exercised offline.
+const thumbPng = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+const mockYtPage = (body) => `<!doctype html><html><head><meta charset="utf-8"><title>YouTube (mock)</title></head><body style="margin:0;background:#fff">${body}</body></html>`;
+await ctx.route(url => url.hostname === "www.youtube.com" && !url.pathname.startsWith("/oembed") && !url.pathname.startsWith("/embed"), route => {
+  const u = new URL(route.request().url());
+  const body = u.pathname === "/watch"
+    ? `<h1 id="watch-title">watch ${u.searchParams.get("v")}</h1>`
+    : `<div style="padding:120px 20px">${["aaaaaaaaaaa", "ccccccccccc"].map((v, k) => `<a id="thumb${k}" href="/watch?v=${v}" style="display:inline-block;margin:10px"><img src="${thumbPng}" width="320" height="180"></a>`).join("")}<a id="textlink" href="/watch?v=ddddddddddd">text link</a></div>`;
+  return route.fulfill({ contentType: "text/html", body: mockYtPage(body) });
+});
 await ctx.route("**://www.youtube.com/oembed**", route =>
   route.fulfill({ contentType: "application/json", body: JSON.stringify({ title: "Mock MV" }) }));
 
@@ -619,6 +631,92 @@ await sleep(800);
 await page.mouse.up();
 await sleep(200);
 check("eject fires on long press", await page.evaluate(() => decks[0].id === null));
+
+// ---- Phase 4.5: search window (docs/search-window-spec.md) ----
+const searchWins = () => sw.evaluate(async () => (await chrome.windows.getAll({ populate: true })).filter(w => w.tabs.some(t => (t.url || t.pendingUrl || "").startsWith("https://www.youtube.com/"))).map(w => ({ id: w.id, type: w.type, tab: w.tabs[0].id, muted: !!(w.tabs[0].mutedInfo && w.tabs[0].mutedInfo.muted) })));
+let searchPage = null;
+if (await page.evaluate(() => !!document.querySelector("#searchBtn"))) {
+  // The window opens blank, is muted, then navigates to YouTube.
+  await page.click("#searchBtn");
+  for (let i = 0; i < 50 && !searchPage; i++) {
+    searchPage = ctx.pages().find(p => p.url().startsWith("https://www.youtube.com/")) || null;
+    if (!searchPage) await sleep(200);
+  }
+}
+await sleep(1500);
+let sws = await searchWins();
+check("search opens one muted popup with YouTube", !!searchPage && sws.length === 1 && sws[0].type === "popup" && sws[0].muted, JSON.stringify(sws));
+await page.bringToFront();
+await page.click("#searchBtn").catch(() => {});
+await sleep(800);
+check("search again reuses the same window", (await searchWins()).length === 1);
+// Send bar on a thumbnail (hover) -> deck 2.
+let hovOk = false, d2 = null;
+if (searchPage) {
+  await searchPage.waitForSelector("#ytvj-search-bridge", { state: "attached", timeout: 8000 }).catch(() => {});
+  await searchPage.hover("#thumb0");
+  await sleep(300);
+  hovOk = await searchPage.locator('#ytvj-search-bridge .hov button[data-deck="1"]').isVisible().catch(() => false);
+  if (hovOk) await searchPage.click('#ytvj-search-bridge .hov button[data-deck="1"]');
+  for (let i = 0; i < 30; i++) { d2 = await page.evaluate(() => decks[1].id); if (d2 === "aaaaaaaaaaa") break; await sleep(100); }
+}
+check("thumbnail send bar loads deck 2", hovOk && d2 === "aaaaaaaaaaa", `bar=${hovOk} deck2=${d2}`);
+check("send bar shows the result", !!searchPage && (await searchPage.locator("#ytvj-search-bridge .hov .msg").textContent().catch(() => "")).includes("D2"));
+// Watch page: the dock offers the current video -> deck 3.
+let d3 = null;
+if (searchPage) {
+  await searchPage.goto("https://www.youtube.com/watch?v=bbbbbbbbbbb");
+  await searchPage.waitForSelector('#ytvj-search-bridge .cur button[data-deck="2"]', { state: "visible", timeout: 8000 }).catch(() => {});
+  await searchPage.click('#ytvj-search-bridge .cur button[data-deck="2"]').catch(() => {});
+  for (let i = 0; i < 30; i++) { d3 = await page.evaluate(() => decks[2].id); if (d3 === "bbbbbbbbbbb") break; await sleep(100); }
+}
+check("watch page dock loads deck 3", d3 === "bbbbbbbbbbb", String(d3));
+// Speaker button unmutes this tab only, and back.
+let muteFlip = null;
+if (searchPage) {
+  await searchPage.click("#ytvj-search-bridge .mute").catch(() => {});
+  await sleep(400);
+  const a = (await searchWins())[0];
+  await searchPage.click("#ytvj-search-bridge .mute").catch(() => {});
+  await sleep(400);
+  const b = (await searchWins())[0];
+  muteFlip = a && b ? [a.muted, b.muted] : null;
+}
+check("speaker button toggles the search tab sound", !!muteFlip && muteFlip[0] === false && muteFlip[1] === true, JSON.stringify(muteFlip));
+// An ordinary YouTube tab gets nothing injected.
+{
+  const plain = await ctx.newPage();
+  await plain.goto("https://www.youtube.com/");
+  await sleep(1500);
+  check("ordinary YouTube tabs are untouched", await plain.evaluate(() => !document.querySelector("#ytvj-search-bridge")));
+  await plain.close();
+}
+// Drop a YouTube link on deck 4; other text is ignored.
+await page.bringToFront();
+const dropOn = (i, type, text) => page.evaluate(([i, type, text]) => {
+  const dt = new DataTransfer(); dt.setData(type, text);
+  const el = decks[i].el;
+  el.dispatchEvent(new DragEvent("dragover", { dataTransfer: dt, bubbles: true, cancelable: true }));
+  el.dispatchEvent(new DragEvent("drop", { dataTransfer: dt, bubbles: true, cancelable: true }));
+}, [i, type, text]);
+await dropOn(3, "text/uri-list", "https://www.youtube.com/watch?v=ccccccccccc&list=xyz");
+let d4 = null;
+for (let i = 0; i < 30; i++) { d4 = await page.evaluate(() => decks[3].id); if (d4 === "ccccccccccc") break; await sleep(100); }
+check("dropping a YouTube link loads the deck", d4 === "ccccccccccc", String(d4));
+await dropOn(3, "text/plain", "hello world");
+await sleep(300);
+check("dropping other text is ignored", await page.evaluate(() => decks[3].id === "ccccccccccc"));
+// The / key opens it again after it was closed.
+if (sws[0]) await sw.evaluate(id => chrome.windows.remove(id), sws[0].id).catch(() => {});
+await sleep(600);
+await page.bringToFront();
+await page.evaluate(() => document.activeElement && document.activeElement.blur());
+await page.keyboard.press("/");
+await sleep(1500);
+check("/ key opens the search window", (await searchWins()).length === 1);
+check("key help lists /", await page.evaluate(() => [...document.querySelectorAll("#keyHelp td:first-child")].some(td => td.textContent.trim() === "/")));
+for (const w of await searchWins()) await sw.evaluate(id => chrome.windows.remove(id), w.id).catch(() => {});
+await page.bringToFront();
 
 // Single-instance: opening a second console must close the first
 {
