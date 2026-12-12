@@ -77,6 +77,7 @@ await ctx.routeWebSocket("ws://127.0.0.1:8765/", ws => {
     let m; try { m = JSON.parse(msg); } catch (e) { return; }
     bridgeIn.push(m);
     if (m.type === "devices") ws.send(JSON.stringify({ type: "devices", list: [{ id: 3, name: "マイク (Realtek Audio)", default: true }, { id: 5, name: "Line In (USB Audio)", default: false }], current: 3, error: null }));
+    if (m.type === "hello") ws.send(JSON.stringify({ type: "bridge-info", version: "0.4", native: true, frozen: true, registered: true }));
   });
 });
 const bridgeSend = o => { if (bridgeRoute) bridgeRoute.send(JSON.stringify(o)); };
@@ -643,6 +644,18 @@ check("choosing an input tells the bridge", bridgeIn.some(m => m.type === "devic
 bridgeSend({ type: "level", db: -52, quiet: true, silent: false });
 await sleep(200);
 check("quiet input is flagged", await page.evaluate(() => { const t = document.querySelector("#lsLevelText"); return !!t && t.textContent === "音が小さい" && t.classList.contains("warn"); }));
+// Auto-start: the console introduces itself (extension id) so the bridge
+// can register for Native Messaging, and shows the bridge's state.
+check("console sends hello with its extension id", bridgeIn.some(m => m.type === "hello" && m.ext === extId));
+check("bridge state shown in 詳細", await page.evaluate(() => (document.querySelector("#lsBridgeStatus")?.textContent || "").includes("v0.4（自動起動）")));
+// Not installed: Chrome finds no native host -> tell the user what to do.
+// (The bridge connection is set aside meanwhile: with a bridge already
+// connected the message is rightly not shown.)
+await page.evaluate(() => { window.__keepWs = lsWs; lsWs = null; if (typeof lsTryNative === "function") lsTryNative(); });
+let nativeTxt = "";
+for (let i = 0; i < 20; i++) { nativeTxt = await page.evaluate(() => document.querySelector("#lsBridgeStatus")?.textContent || ""); if (nativeTxt.includes("未導入")) break; await sleep(100); }
+await page.evaluate(() => { if (lsWs && lsWs !== window.__keepWs) try { lsWs.close(); } catch (e) {} lsWs = window.__keepWs; });
+check("missing bridge: tells to run update.bat", nativeTxt.includes("未導入") && nativeTxt.includes("update.bat"), nativeTxt);
 // LIPSYNC on deck 1: the bridge is told which video to follow.
 bridgeIn.length = 0;
 await page.evaluate(() => decks[0].lsBtn.click());

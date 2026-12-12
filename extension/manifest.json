@@ -32,7 +32,8 @@
     "tabs",
     "declarativeNetRequestWithHostAccess",
     "system.display",
-    "scripting"
+    "scripting",
+    "nativeMessaging"
   ],
   "version": "6.9.0",
   "declarative_net_request": {

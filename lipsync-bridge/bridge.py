@@ -1,4 +1,4 @@
-"""LipSync bridge v0.3: DJ-audio capture -> matching -> WebSocket clock.
+"""LipSync bridge v0.4: DJ-audio capture -> matching -> WebSocket clock.
 
 Runs on the VJ PC. The DJ's sound reaches it through an input device
 (the PC microphone, a line input or an audio interface). The reference
@@ -11,6 +11,13 @@ Usage:
   python -B bridge.py --prefetch VIDEO_ID # fetch reference features only
   python -B bridge.py --simulate ref.wav --offset 37.42 --rate 1.03
       # test mode: a synthetic DJ stream from a local file (no network)
+  python -B bridge.py --selftest          # check the build (imports etc.)
+
+Started by Chrome (Native Messaging, native.py) when the console opens;
+the console registers it on first contact (`hello`). In that mode it
+logs to bridge.log in the data folder and exits once no console has
+been connected for a minute. Settings (input device by name, detection
+on/off) are remembered in settings.json.
 
 WebSocket ws://127.0.0.1:8765 (JSON, field `type`)
   console -> bridge
@@ -18,7 +25,8 @@ WebSocket ws://127.0.0.1:8765 (JSON, field `type`)
     prefetch {id}     load a reference ahead (every LOADed deck)
     relock            manual operation on the deck: search again
     devices           list input devices
-    device {id}       switch the input device (null = default)
+    device {id}       switch the input device (null = default; remembered)
+    hello {ext}       the console's extension id: register for auto-start
   bridge -> console
     clock {pos, rate, playing, conf, state, hold}   ~30Hz
         pos: MV seconds of what is heard now (extrapolated); state:
@@ -40,6 +48,9 @@ WebSocket ws://127.0.0.1:8765 (JSON, field `type`)
 import argparse
 import asyncio
 import json
+import os
+import sys
+import threading
 import time
 
 import numpy as np
@@ -47,7 +58,10 @@ import numpy as np
 from features import extract, last_frame_lag, resample, SR, FPS
 from matcher import Matcher
 from pool import Identifier, Pool
+import native
 import tools
+
+BRIDGE_VERSION = "0.4"
 
 SPAN_S = 14.0         # audio kept for feature extraction
 LIVE_S = 12.0         # features handed to the matcher
@@ -55,6 +69,7 @@ TICK_S = 0.2          # matcher update interval
 DETECT_S = 1.0        # pool identification interval
 SILENCE_RMS = 0.004   # below this (about -48 dBFS) the DJ counts as silent
 QUIET_DB = -45.0      # warn: input level too low for matching
+IDLE_EXIT_S = float(os.environ.get("YTVJ_IDLE_EXIT_S", 60))  # auto-started: quit after this long alone
 
 
 class AudioInput:
@@ -132,6 +147,12 @@ class Bridge:
         self.detect_on = False
         self.detected = None       # last broadcast detection id
         self._pool_sent = 0.0
+        self.native = False        # started by Chrome (Native Messaging)
+        self.native_open = False   # the Chrome pipe is still connected
+        self.last_client_at = time.monotonic()
+        # Detection: the remembered choice, else ON when the pool has songs.
+        saved = tools.load_settings().get("detect")
+        self.detect_on = bool(saved) if saved is not None else bool(self.pool.items)
 
     # ---------- audio ----------
     def push_samples(self, block, t=None):
@@ -324,6 +345,8 @@ class Bridge:
         try:
             name = await asyncio.to_thread(self.audio.open, device)
             self.samples = np.zeros(0, dtype=np.float32)
+            # Remember the device by name (indices change between boots).
+            tools.save_settings(device=None if device is None else name)
             await self.broadcast({"type": "status", "msg": f"input: {name}"})
             await self.send_devices()
         except Exception as e:
@@ -366,8 +389,30 @@ class Bridge:
                 await self.broadcast({"type": "level", "db": db, "quiet": bool(db < QUIET_DB),
                                       "silent": self.silent_since is not None})
 
+    async def hello(self, ws, ext_id):
+        """The console introduced itself: register it for auto-start."""
+        registered, err = False, None
+        try:
+            registered = await asyncio.to_thread(native.register, ext_id) is not None
+        except Exception as e:
+            err = str(e)
+        await ws.send(json.dumps({"type": "bridge-info", "version": BRIDGE_VERSION, "native": self.native,
+                                  "frozen": bool(getattr(sys, "frozen", False)), "registered": registered,
+                                  "error": err}))
+
+    async def idle_loop(self, enabled):
+        """An auto-started bridge leaves when nobody uses it any more."""
+        while True:
+            await asyncio.sleep(5)
+            if self.clients or self.native_open:
+                self.last_client_at = time.monotonic()
+            elif enabled and time.monotonic() - self.last_client_at > IDLE_EXIT_S:
+                print("[lipsync] no console for a minute: exiting")
+                os._exit(0)
+
     async def handle(self, ws):
         self.clients.add(ws)
+        self.last_client_at = time.monotonic()
         try:
             for vid, r in self.refs.items():
                 await ws.send(json.dumps({"type": "ref", "id": vid, "state": r["state"],
@@ -408,7 +453,10 @@ class Bridge:
                     asyncio.create_task(self.send_pool())
                 elif t == "detect":
                     self.detect_on = bool(m.get("on"))
+                    tools.save_settings(detect=self.detect_on)
                     await self.broadcast({"type": "detect-state", "on": self.detect_on})
+                elif t == "hello" and m.get("ext"):
+                    asyncio.create_task(self.hello(ws, m["ext"]))
         finally:
             self.clients.discard(ws)
 
@@ -442,6 +490,47 @@ async def run_simulate(bridge, ref_path, offset, rate, video_id="simtest"):
             fed = want
 
 
+def selftest():
+    """Check a build: every part the bridge needs imports and works."""
+    out, ok = {"version": BRIDGE_VERSION, "frozen": bool(getattr(sys, "frozen", False))}, True
+    for mod in ("numpy", "websockets", "yt_dlp", "yt_dlp_ejs", "av", "sounddevice"):
+        try:
+            __import__(mod)
+            out[mod] = "ok"
+        except Exception as e:
+            out[mod] = f"FAIL {e}"
+            ok = ok and mod == "sounddevice"   # no audio stack on a build server is fine
+    try:
+        out["devices"] = len(AudioInput.list_devices())
+    except Exception as e:
+        out["devices"] = f"unavailable: {e}"
+    # matcher on a synthetic signal
+    rng = np.random.default_rng(1)
+    ref = (rng.standard_normal(40 * SR) * np.repeat(rng.random(400), SR // 10)).astype(np.float32)
+    feats = extract(ref)
+    m = Matcher(feats)
+    live = extract(ref[int(10 * SR):int(16 * SR)])
+    res = None
+    for k in range(4):
+        res = m.update(live, 16.0 + 0.0 * k) or res
+    out["matcher"] = "ok" if res and abs(res[0] - 16.0) < 0.3 else f"FAIL {res}"
+    ok = ok and out["matcher"] == "ok"
+    print(json.dumps(out))
+    return ok
+
+
+def port_busy(port):
+    import socket
+    s = socket.socket()
+    try:
+        s.bind(("127.0.0.1", port))
+        return False
+    except OSError:
+        return True
+    finally:
+        s.close()
+
+
 async def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--device", default=None, help="input device index or name")
@@ -453,8 +542,27 @@ async def main():
     ap.add_argument("--simulate", metavar="FILE")
     ap.add_argument("--offset", type=float, default=10.0)
     ap.add_argument("--rate", type=float, default=1.0)
-    args = ap.parse_args()
+    ap.add_argument("--exit-when-idle", action="store_true",
+                    help="quit after a minute without a console (used by update.bat)")
+    ap.add_argument("--selftest", action="store_true")
+    is_native = native.is_native_launch(sys.argv)
+    args, _ = ap.parse_known_args()   # Chrome adds its own arguments
+    if args.selftest:
+        sys.exit(0 if selftest() else 1)
     device = int(args.device) if args.device is not None and str(args.device).isdigit() else args.device
+
+    pipe_out = None
+    if is_native:
+        # stdout is Chrome's message pipe: everything else goes to a log.
+        pipe_out = sys.stdout.buffer
+        os.makedirs(tools.DATA_DIR, exist_ok=True)
+        log = open(os.path.join(tools.DATA_DIR, "bridge.log"), "a", encoding="utf-8", buffering=1)
+        sys.stdout = sys.stderr = log
+        print(f"[lipsync] started by Chrome {time.strftime('%Y-%m-%d %H:%M:%S')}")
+        if port_busy(args.port):
+            native.write_msg(pipe_out, {"type": "already"})
+            print("[lipsync] a bridge is already running: leaving")
+            return
 
     if args.list_devices:
         for d in AudioInput.list_devices():
@@ -468,18 +576,35 @@ async def main():
     import websockets
     bridge = Bridge(audio_latency=args.audio_latency)
     bridge.loop = asyncio.get_running_loop()
+    bridge.native = is_native
     await websockets.serve(bridge.handle, "127.0.0.1", args.port)
     print(f"[lipsync] ws://127.0.0.1:{args.port}")
-    tasks = [bridge.clock_loop(), bridge.level_loop(), bridge.tick_loop(), bridge.pool_worker(), bridge.detect_loop()]
+    if is_native:
+        bridge.native_open = True
+        native.write_msg(pipe_out, {"type": "started", "port": args.port, "version": BRIDGE_VERSION})
+
+        def watch_pipe():
+            while native.read_msg(sys.stdin.buffer) is not None:
+                pass
+            bridge.loop.call_soon_threadsafe(setattr, bridge, "native_open", False)
+        threading.Thread(target=watch_pipe, daemon=True).start()
+    tasks = [bridge.clock_loop(), bridge.level_loop(), bridge.tick_loop(), bridge.pool_worker(), bridge.detect_loop(),
+             bridge.idle_loop(is_native or args.exit_when_idle)]
     if args.simulate:
         tasks.append(run_simulate(bridge, args.simulate, args.offset, args.rate))
     else:
         bridge.audio = AudioInput(bridge.push_from_thread)
+        if device is None:
+            device = tools.load_settings().get("device")  # remembered by name
         try:
             name = bridge.audio.open(device)
             print(f"[lipsync] input: {name}")
         except Exception as e:
-            print(f"[lipsync] no input yet ({e}); choose one in the console (詳細)")
+            try:
+                name = bridge.audio.open(None)
+                print(f"[lipsync] input {device!r} not found ({e}); using the default: {name}")
+            except Exception as e2:
+                print(f"[lipsync] no input yet ({e2}); choose one in the console (Advanced menu)")
     await asyncio.gather(*tasks)
 
 

@@ -747,11 +747,16 @@ function lsConnect() {
   lsWs.onopen = () => {
     lsSetDot("on");
     $("#poolDrawer").classList.add("online");
+    // Introduce ourselves: the bridge registers this extension so that
+    // opening the console starts it next time (Native Messaging).
+    lsSend({ type: "hello", ext: chrome.runtime.id });
+    lsBridgeShow("接続中");
     lsSend({ type: "devices" });
     decks.forEach(d => { if (d.id) lsSend({ type: "prefetch", id: d.id }); });
     const d = decks[lsTarget];
     if (d && d.id) { lsSend({ type: "video", id: d.id }); lsSend({ type: "relock" }); }
   };
+  lsWs.addEventListener("open", () => { lsWs._opened = true; });
   lsWs.onmessage = ev => {
     let m; try { m = JSON.parse(ev.data); } catch (e) { return; }
     if (m.type === "clock") lsOnClock(m);
@@ -761,13 +766,43 @@ function lsConnect() {
     else if (m.type === "pool") poolShow(m);
     else if (m.type === "pool-error") setTxt($("#poolMsg"), "再生リスト: " + (LS_REF_ERR[m.code] || m.msg || "取得失敗"));
     else if (m.type === "detect") detectShow(m);
+    else if (m.type === "bridge-info") lsBridgeShow(`接続中 v${m.version}${m.native ? "（自動起動）" : ""}`);
     else if (m.type === "detect-state") { detectOn = !!m.on; detectBtnShow(); if (!detectOn) detectShow({ id: null }); }
   };
-  lsWs.onclose = () => { lsWs = null; lsSetDot("off"); lsShowState(); $("#poolDrawer").classList.remove("online"); detectShow({ id: null }); };
+  lsWs.onclose = () => {
+    const was = lsWs;
+    lsWs = null; lsSetDot("off"); lsShowState(); $("#poolDrawer").classList.remove("online"); detectShow({ id: null });
+    if (lsNativeState !== "missing") lsBridgeShow("未接続");
+    // A bridge that went away (closed, crashed) is started again.
+    if (was && was._opened) setTimeout(lsTryNative, 1500);
+  };
   lsWs.onerror = () => { try { lsWs.close(); } catch (e) {} };
 }
 setInterval(lsConnect, 5000);
 lsConnect();
+// Auto-start (Native Messaging): if no bridge answers, ask Chrome to
+// start the registered one. The open port keeps it alive while this
+// console is open; it leaves by itself a minute after the console goes.
+// "Not found" means it was never installed/registered: say so.
+let lsNative = null, lsNativeState = "";
+function lsBridgeShow(t) { setTxt($("#lsBridgeStatus"), t); }
+function lsTryNative() {
+  if ((lsWs && lsWs.readyState === 1) || lsNative || !chrome.runtime.connectNative) return;
+  try { lsNative = chrome.runtime.connectNative("com.ytvj.lipsync"); }
+  catch (e) { lsNative = null; lsNativeState = "missing"; lsBridgeShow("未導入（update.bat を実行）"); return; }
+  lsNativeState = "starting";
+  lsBridgeShow("起動中…");
+  lsNative.onMessage.addListener(m => {
+    if (m && (m.type === "started" || m.type === "already")) { lsNativeState = "running"; setTimeout(lsConnect, 200); }
+  });
+  lsNative.onDisconnect.addListener(() => {
+    const err = chrome.runtime.lastError && chrome.runtime.lastError.message || "";
+    lsNative = null;
+    if (/not found|forbidden/i.test(err)) { lsNativeState = "missing"; if (!lsWs) lsBridgeShow("未導入（update.bat を実行）"); }
+    else lsNativeState = "";
+  });
+}
+setTimeout(() => { if (!lsWs || lsWs.readyState !== 1) lsTryNative(); }, 1500);
 const LS_REF_ERR = { age: "年齢制限で取得できない", unavailable: "動画を取得できない", ytdlp: "yt-dlp を更新して", runtime: "Deno（JS実行環境）が必要", other: "取得失敗" };
 // Deck line: what the LIPSYNC deck is doing, in words.
 function lsShowState() {

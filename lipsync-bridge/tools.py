@@ -6,7 +6,9 @@ right after feature extraction; only the feature array (.npy, float16)
 is kept, and the cache is bounded. Using yt-dlp on YouTube is each
 user's own responsibility under YouTube's terms (see README).
 """
+import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -16,8 +18,79 @@ import numpy as np
 
 from features import extract, resample, SR, FEAT_VERSION
 
-# YTVJ_LIPSYNC_CACHE overrides the location (tests keep it in the project).
-CACHE_DIR = os.environ.get("YTVJ_LIPSYNC_CACHE") or os.path.join(os.path.expanduser("~"), ".ytvj-lipsync", "refs")
+# YTVJ_LIPSYNC_CACHE overrides the location (tests keep it in the project);
+# the data folder (settings, log, downloaded tools) is then the same place.
+_OVERRIDE = os.environ.get("YTVJ_LIPSYNC_CACHE")
+DATA_DIR = _OVERRIDE or os.path.join(os.path.expanduser("~"), ".ytvj-lipsync")
+CACHE_DIR = _OVERRIDE or os.path.join(DATA_DIR, "refs")
+SETTINGS = os.path.join(DATA_DIR, "settings.json")
+
+
+def load_settings():
+    try:
+        with open(SETTINGS, encoding="utf-8") as f:
+            return json.load(f)
+    except (FileNotFoundError, ValueError):
+        return {}
+
+
+def save_settings(**kw):
+    s = load_settings()
+    s.update(kw)
+    os.makedirs(DATA_DIR, exist_ok=True)
+    tmp = SETTINGS + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(s, f, ensure_ascii=False)
+    os.replace(tmp, SETTINGS)
+    return s
+
+
+# ---- JavaScript runtime for yt-dlp (Deno) ----
+# YouTube needs a JS runtime for yt-dlp. If Deno is not installed, it is
+# downloaded once (official release zip) into the data folder.
+DENO_URLS = {
+    "win32": "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip",
+    "linux": "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-unknown-linux-gnu.zip",
+    "darwin": "https://github.com/denoland/deno/releases/latest/download/deno-aarch64-apple-darwin.zip",
+}
+
+
+def deno_path(download=True, log=print):
+    found = shutil.which("deno")
+    if found:
+        return found
+    exe = os.path.join(DATA_DIR, "tools", "deno.exe" if os.name == "nt" else "deno")
+    if os.path.exists(exe):
+        return exe
+    if not download:
+        return None
+    url = DENO_URLS.get(sys.platform)
+    if not url:
+        return None
+    import urllib.request
+    import zipfile
+    os.makedirs(os.path.dirname(exe), exist_ok=True)
+    log("[lipsync] downloading Deno (JavaScript runtime for yt-dlp), once")
+    tmp = exe + ".zip"
+    urllib.request.urlretrieve(url, tmp)
+    with zipfile.ZipFile(tmp) as z:
+        z.extract(os.path.basename(exe), os.path.dirname(exe))
+    os.remove(tmp)
+    if os.name != "nt":
+        os.chmod(exe, 0o755)
+    return exe
+
+
+def _ydl_opts(**kw):
+    opts = {"quiet": True, "no_warnings": True, "noprogress": True}
+    try:
+        d = deno_path()
+    except Exception:
+        d = None
+    if d:
+        opts["js_runtimes"] = {"deno": {"path": d}}
+    opts.update(kw)
+    return opts
 CACHE_MAX_FILES = 400          # ~1.4MB per 5-minute song
 CACHE_MAX_BYTES = 800 * 1024 * 1024
 
@@ -120,21 +193,22 @@ POOL_KEEP = set()
 
 def list_playlist(url):
     """[(id, title)] of a YouTube playlist (or a single video URL), via
-    yt-dlp's flat listing (no media is fetched)."""
+    yt-dlp's flat listing (no media is fetched). yt-dlp runs in-process:
+    the frozen (exe) build has no Python to start it with."""
     try:
-        r = subprocess.run([sys.executable, "-m", "yt_dlp", "-J", "--flat-playlist", "--no-warnings", url],
-                           capture_output=True, text=True, timeout=120)
-    except subprocess.TimeoutExpired:
-        raise RefError("other", "playlist listing timed out")
-    if r.returncode != 0 or not r.stdout.strip():
-        err = (r.stderr or "").strip()
-        raise RefError(classify_ytdlp_error(err), err[-300:] or "yt-dlp failed")
-    return parse_playlist_json(r.stdout)
+        import yt_dlp
+        with yt_dlp.YoutubeDL(_ydl_opts(extract_flat="in_playlist", skip_download=True)) as ydl:
+            info = ydl.extract_info(url, download=False)
+    except ImportError:
+        raise RefError("ytdlp", "yt-dlp is not installed")
+    except Exception as e:
+        raise RefError(classify_ytdlp_error(str(e)), str(e)[-300:])
+    return parse_playlist_json(info)
 
 
-def parse_playlist_json(text):
-    import json
-    info = json.loads(text)
+def parse_playlist_json(info):
+    if isinstance(info, str):
+        info = json.loads(info)
     entries = info.get("entries")
     if entries is None:  # a single video
         entries = [info]
@@ -158,16 +232,17 @@ def fetch_reference(video_id, log=print):
         tmpl = os.path.join(td, "audio.%(ext)s")
         log(f"[lipsync] fetching reference audio: {video_id}")
         try:
-            r = subprocess.run(
-                [sys.executable, "-m", "yt_dlp", "-q", "--no-warnings", "--no-playlist",
-                 "-f", "bestaudio[acodec=opus]/bestaudio/best", "-o", tmpl, url],
-                capture_output=True, text=True, timeout=300)
-        except subprocess.TimeoutExpired:
-            raise RefError("other", "yt-dlp timed out")
+            import yt_dlp
+            with yt_dlp.YoutubeDL(_ydl_opts(noplaylist=True, format="bestaudio[acodec=opus]/bestaudio/best",
+                                            outtmpl=tmpl, socket_timeout=30)) as ydl:
+                ydl.download([url])
+        except ImportError:
+            raise RefError("ytdlp", "yt-dlp is not installed")
+        except Exception as e:
+            raise RefError(classify_ytdlp_error(str(e)), str(e)[-300:])
         files = [os.path.join(td, f) for f in os.listdir(td)]
-        if r.returncode != 0 or not files:
-            err = (r.stderr or "").strip()
-            raise RefError(classify_ytdlp_error(err), err[-300:] or "yt-dlp failed")
+        if not files:
+            raise RefError("other", "yt-dlp produced no file")
         feats = features_from_file(files[0])
         # the temporary directory (with the audio) is deleted here
     if len(feats) < 500:
