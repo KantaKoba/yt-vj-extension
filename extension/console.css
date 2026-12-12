@@ -258,8 +258,30 @@ button.hold::after{content:"";position:absolute;left:0;bottom:0;height:3px;width
 button.hold.holding::after{width:100%;transition:width .6s linear}
 
 /* History drawer */
-#historyDrawer{position:fixed;top:0;right:0;height:100vh;width:360px;z-index:40;background:var(--panel);border-left:1px solid var(--line-hi);box-shadow:-3px 0 0 var(--accent);padding:14px;display:none;overflow:auto}
-#historyDrawer.open{display:block}
+#historyDrawer,#poolDrawer{position:fixed;top:0;right:0;height:100vh;width:360px;z-index:40;background:var(--panel);border-left:1px solid var(--line-hi);box-shadow:-3px 0 0 var(--accent);padding:14px;display:none;overflow:auto}
+#poolDrawer{width:420px;z-index:41}
+#historyDrawer.open,#poolDrawer.open{display:block}
+/* Pool drawer (docs/pool-brief.md) */
+.poolRow{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:8px 0}
+.poolRow input[type=text]{flex:1;min-width:0;background:#000;color:#fff;border:1px solid var(--line-hi);border-radius:var(--r);padding:7px;font-size:12px}
+.warnText{color:var(--warn);min-height:12px;white-space:normal}
+#poolDrawer.online #poolOffline{display:none}
+.pool-item{display:flex;gap:8px;align-items:center;border-top:1px dashed var(--line);padding:6px 0}
+.pool-item .thumb{width:64px;height:36px;object-fit:cover;background:#000;border:1px solid var(--line-hi);flex:0 0 64px}
+.pool-item .meta{flex:1;min-width:0}
+.pool-item .t{font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pool-item .st{font-family:var(--font-micro);font-size:10px;letter-spacing:.1em;color:var(--muted)}
+.pool-item .st.ready{color:var(--accent)}
+.pool-item .st.error{color:var(--warn)}
+.pool-item button{min-height:26px;padding:2px 8px;font-size:12px}
+/* Detected song under the PROGRAM preview: the VJ presses to load. */
+.detectBar{display:flex;gap:8px;align-items:center;margin-top:8px;padding:6px 8px;border:1px solid var(--accent);background:rgba(200,255,0,.06)}
+.detectBar[hidden]{display:none}
+.detTitle{flex:1;min-width:0;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.detBtns{display:flex;gap:4px}
+.detBtns button{min-height:28px;padding:3px 8px;font-size:12px;font-family:var(--font-num)}
+.detBtns button.live{border-color:var(--accent);color:var(--accent)}
+.detBtns button.onair{opacity:.5}
 .hist-head{display:flex;gap:6px;align-items:center;padding-bottom:8px;border-bottom:1px solid var(--line)}
 .hist-head span{flex:1;font-family:var(--font-micro);font-size:11px;letter-spacing:.2em;color:var(--muted)}
 .hist-item{display:flex;gap:8px;align-items:flex-start;border-top:1px dashed var(--line);padding:9px 0}

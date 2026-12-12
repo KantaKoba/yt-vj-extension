@@ -405,7 +405,7 @@ async function fetchTitle(url) {
 // v6 load: resident embed player per deck (no youtube.com tab, so no
 // watch-page ads). The console monitor and the output player both sync
 // to the shared syncData; the output player carries the audio.
-async function loadDeck(i, raw) {
+async function loadDeck(i, raw, startAt) {
   const d = decks[i];
   const id = ytvjVid(raw);
   if (!id || id.length < 6) { d.statusEl.textContent = "URLを入れてね"; return; }
@@ -418,12 +418,12 @@ async function loadDeck(i, raw) {
   d.cues = pref && pref.cues || {};
   d.lsOffset = pref && pref.lsOffset || 0;
   if (pref) { d.sourceBpm = pref.sourceBpm || d.sourceBpm; d.srcInput.value = d.sourceBpm; }
-  d.sync = { id, currentTime: 0, baseTime: Date.now(), rate: effRate(d), paused: false, duration: 0, volume: d.volume, muted: d.muted, ccOn: d.ccOn, fx: d.fx, loop: null, loopStart: 0, loopEnd: 0 };
+  d.sync = { id, currentTime: Math.max(0, startAt || 0), baseTime: Date.now(), rate: effRate(d), paused: false, duration: 0, volume: d.volume, muted: d.muted, ccOn: d.ccOn, fx: d.fx, loop: null, loopStart: 0, loopEnd: 0 };
   d._freshLoad = true;
   // The previous video's frame must not cover this one's first seek.
   d._snapImg = ytvjSnapReplace(d._snapImg, null);
   d.iframe.style.display = "block";
-  d.engine.load(id, 0);
+  d.engine.load(id, Math.max(0, startAt || 0));
   applyFx(i);
   applyPreviewState();
   d.title = await fetchTitle(d.url);
@@ -716,6 +716,7 @@ function lsConnect() {
   try { lsWs = new WebSocket("ws://127.0.0.1:8765"); } catch (e) { lsWs = null; return; }
   lsWs.onopen = () => {
     lsSetDot("on");
+    $("#poolDrawer").classList.add("online");
     lsSend({ type: "devices" });
     decks.forEach(d => { if (d.id) lsSend({ type: "prefetch", id: d.id }); });
     const d = decks[lsTarget];
@@ -727,8 +728,12 @@ function lsConnect() {
     else if (m.type === "ref") { lsRefs[m.id] = { state: m.state, code: m.code, msg: m.msg }; lsShowState(); }
     else if (m.type === "level") lsShowLevel(m);
     else if (m.type === "devices") lsShowDevices(m);
+    else if (m.type === "pool") poolShow(m);
+    else if (m.type === "pool-error") setTxt($("#poolMsg"), "再生リスト: " + (LS_REF_ERR[m.code] || m.msg || "取得失敗"));
+    else if (m.type === "detect") detectShow(m);
+    else if (m.type === "detect-state") { detectOn = !!m.on; detectBtnShow(); if (!detectOn) detectShow({ id: null }); }
   };
-  lsWs.onclose = () => { lsWs = null; lsSetDot("off"); lsShowState(); };
+  lsWs.onclose = () => { lsWs = null; lsSetDot("off"); lsShowState(); $("#poolDrawer").classList.remove("online"); detectShow({ id: null }); };
   lsWs.onerror = () => { try { lsWs.close(); } catch (e) {} };
 }
 setInterval(lsConnect, 5000);
@@ -861,12 +866,126 @@ function lsShowLevel(m) {
   setTxt($("#lsLevelText"), m.silent ? "無音" : m.quiet ? "音が小さい" : `${Math.round(m.db)} dB`);
   const t = $("#lsLevelText"); if (t) t.classList.toggle("warn", !!(m.silent || m.quiet));
 }
+// ---- Pool and song detection (docs/pool-brief.md) ----
+// The bridge keeps the pool (a curated set of MVs, analysed ahead) and,
+// with detection on, names the pool song the microphone hears. The
+// console shows it as a candidate; the VJ presses a deck to load it,
+// which starts the deck at the heard position with LipSync on.
+let detectOn = false, lsDetect = null, poolItems = [];
+const POOL_STATE = { ready: "解析済み", loading: "解析中…", pending: "待機", error: "失敗" };
+function poolShow(m) {
+  poolItems = m.items || [];
+  setTxt($("#poolCount"), `${m.ready || 0}/${m.total || 0}`);
+  setTxt($("#poolProgress"), m.total ? `解析 ${m.done}/${m.total}（使える曲 ${m.ready}）` : "まだ空です");
+  const box = $("#poolList");
+  box.innerHTML = "";
+  poolItems.forEach(it => {
+    const div = document.createElement("div");
+    div.className = "pool-item";
+    div.dataset.id = it.id;
+    div.innerHTML = `<img class="thumb" loading="lazy" alt=""><div class="meta"><div class="t"></div><div class="st"></div></div><button data-rm title="プールから外す">×</button>`;
+    div.querySelector(".thumb").src = "https://i.ytimg.com/vi/" + encodeURIComponent(it.id) + "/mqdefault.jpg";
+    div.querySelector(".t").textContent = it.title || it.id;
+    const st = div.querySelector(".st");
+    st.textContent = (POOL_STATE[it.state] || it.state) + (it.state === "error" && it.code ? "：" + (LS_REF_ERR[it.code] || it.code) : "");
+    st.classList.add(it.state);
+    div.querySelector("[data-rm]").onclick = () => lsSend({ type: "pool-remove", id: it.id });
+    box.appendChild(div);
+  });
+}
+function poolAdd(items) { if (items.length) lsSend({ type: "pool-add", items }); }
+function detectBtnShow() {
+  const b = $("#detectBtn");
+  b.textContent = detectOn ? "自動検出 ON" : "自動検出 OFF";
+  b.classList.toggle("active", detectOn);
+}
+function detectShow(m) {
+  const bar = $("#detectBar");
+  if (!m.id) { lsDetect = null; bar.hidden = true; return; }
+  const first = !lsDetect || lsDetect.id !== m.id;
+  lsDetect = { id: m.id, title: m.title, pos: m.pos, rate: m.rate || 1, at: Date.now() };
+  bar.hidden = false;
+  setTxt(bar.querySelector(".detTitle"), m.title || m.id);
+  setTxt(bar.querySelector(".detPos"), ytvjFmt(m.pos) + (m.score != null ? ` · ${Math.round(m.score * 100)}` : ""));
+  if (first) detectButtons();
+}
+// One button per deck: "load here" or, for a deck that already has the
+// song, "follow it here" (LipSync target). On-air decks are dimmed.
+function detectButtons() {
+  const box = $("#detectBar .detBtns");
+  if (!lsDetect) return;
+  // Rebuild only when something it shows changed (checked every second).
+  const sig = lsDetect.id + "|" + lsTarget + "|" + decks.map((d, i) => (d.id === lsDetect.id ? 1 : 0) + (ytvjEffOpacity(mix, i) > 0.02 ? 2 : 0)).join("");
+  if (sig === box._sig) return;
+  box._sig = sig;
+  box.innerHTML = "";
+  decks.forEach((d, i) => {
+    const has = d.id === lsDetect.id;
+    const b = document.createElement("button");
+    b.dataset.det = i;
+    b.textContent = has ? (lsTarget === i ? `D${i + 1} 追従中` : `D${i + 1} で追従`) : `→ D${i + 1}`;
+    b.title = has ? "このデッキで LipSync を始める" : "このデッキに読み込んで、聞こえている位置から LipSync を始める";
+    b.classList.toggle("live", has);
+    b.classList.toggle("onair", ytvjEffOpacity(mix, i) > 0.02);
+    b.onclick = () => loadFromDetect(i);
+    box.appendChild(b);
+  });
+}
+async function loadFromDetect(i) {
+  const det = lsDetect;
+  const d = decks[i];
+  if (!det || !d) return;
+  let loading = null;
+  if (d.id !== det.id) {
+    const heard = det.pos + det.rate * (Date.now() - det.at) / 1000 + lsCalibMs / 1000;
+    d.urlInput.value = "https://www.youtube.com/watch?v=" + det.id;
+    loading = loadDeck(i, d.urlInput.value, heard + det.rate * 0.3);
+  }
+  // LipSync on at once (the bridge seeds tracking from the detection);
+  // the load (title lookup etc.) finishes in the background.
+  if (lsTarget !== i) { if (lsTarget >= 0) lsRestoreBase(decks[lsTarget]); lsSetTarget(i); }
+  if (loading) await loading;
+  detectButtons();
+}
+$("#poolBtn").onclick = () => { $("#poolDrawer").classList.toggle("open"); lsSend({ type: "pool-list" }); };
+$("#poolClose").onclick = () => $("#poolDrawer").classList.remove("open");
+$("#poolAddBtn").onclick = () => {
+  const url = $("#poolUrl").value.trim();
+  if (!url) return;
+  setTxt($("#poolMsg"), lsWs ? "" : "ブリッジ未接続");
+  if (/[?&]list=/.test(url) || /\/playlist/.test(url)) lsSend({ type: "pool-add-playlist", url });
+  else { const id = ytIdFromText(url) || (YT_ID.test(url) ? url : null); if (id) poolAdd([{ id, title: "" }]); else setTxt($("#poolMsg"), "YouTube の URL を入れてね"); }
+  $("#poolUrl").value = "";
+};
+$("#poolUrl").addEventListener("keydown", e => { if (e.key === "Enter") $("#poolAddBtn").click(); });
+$("#detectBtn").onclick = () => lsSend({ type: "detect", on: !detectOn });
+$("#poolRetry").onclick = () => lsSend({ type: "pool-retry" });
+$("#poolAddPins").onclick = () => poolAdd(history.filter(h => h.pinned).map(h => ({ id: h.id, title: h.title || "" })));
+function poolExportJson() { return JSON.stringify({ app: "yt-vj", kind: "pool", items: poolItems.map(it => ({ id: it.id, title: it.title || "" })) }, null, 1); }
+$("#poolExport").onclick = () => {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([poolExportJson()], { type: "application/json" }));
+  a.download = "ytvj-pool.json";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
+$("#poolImport").onclick = () => $("#poolFile").click();
+$("#poolFile").onchange = async e => {
+  const f = e.target.files && e.target.files[0];
+  if (!f) return;
+  try {
+    const data = JSON.parse(await f.text());
+    poolAdd((data.items || []).filter(x => x && YT_ID.test(x.id)).map(x => ({ id: x.id, title: x.title || "" })));
+  } catch (err) { setTxt($("#poolMsg"), "読み込めないファイル"); }
+  e.target.value = "";
+};
 $("#lsDevice").addEventListener("change", e => lsSend({ type: "device", id: e.target.value === "" ? null : +e.target.value }));
 setInterval(() => {
   if (!lsWs) return;
   const lost = lsArmed() && lsLastClockAt && Date.now() - lsLastClockAt > 1500;
   lsSetDot(lost ? "lost" : "on");
   lsShowState();
+  if (lsDetect) detectButtons();
 }, 1000);
 chrome.storage.local.get("lsCalibMs").then(s => {
   lsCalibMs = s.lsCalibMs || 0;
@@ -1136,6 +1255,13 @@ function loadFromSearch(i, id) {
 }
 chrome.runtime.onMessage.addListener((m, sender, sendResponse) => {
   if (m && m.t === "ytvjSearchLoad") { sendResponse({ ok: loadFromSearch(+m.deck, String(m.id || "")) }); }
+  // + POOL from the search window: needs the bridge (it keeps the pool).
+  if (m && m.t === "ytvjSearchPool") {
+    const id = String(m.id || "");
+    if (!YT_ID.test(id) || !lsWs) { sendResponse({ ok: false, err: lsWs ? "bad id" : "bridge" }); return false; }
+    poolAdd([{ id, title: "" }]);
+    sendResponse({ ok: true });
+  }
   return false;
 });
 // Drag a YouTube link or thumbnail onto a deck. Only text that yields a

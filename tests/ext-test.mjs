@@ -688,6 +688,66 @@ st2 = await lsState();
 check("LIPSYNC OFF restores the human's rate", Math.abs(st2.rate - st2.base) < 1e-6 && await page.evaluate(() => !decks[0].lipsync), JSON.stringify(st2));
 await page.evaluate(() => { decks[0].lsOffset = 0; });
 
+// ---- Phase 5.5: pool and song detection (docs/pool-brief.md) ----
+// (Tolerant clicks/fills: on an old build these elements do not exist
+// and the checks must FAIL rather than abort the run.)
+const tclick = sel => page.evaluate(s => document.querySelector(s)?.click(), sel);
+const tfill = (sel, v) => page.evaluate(([s, v]) => { const e = document.querySelector(s); if (e) e.value = v; }, [sel, v]);
+bridgeIn.length = 0;
+await tclick("#poolBtn");
+await sleep(200);
+check("pool drawer asks the bridge for the list", bridgeIn.some(m => m.type === "pool-list") && await page.evaluate(() => document.querySelector("#poolDrawer").classList.contains("open") && document.querySelector("#poolDrawer").classList.contains("online")));
+bridgeSend({ type: "pool", items: [{ id: "aaaaaaaaaaa", title: "Song A", state: "ready" }, { id: "bbbbbbbbbbb", title: "Song B", state: "loading" }, { id: "eeeeeeeeeee", title: "Song E", state: "error", code: "age" }], done: 2, total: 3, ready: 1 });
+await sleep(200);
+check("pool list shows titles, states and progress", await page.evaluate(() => {
+  const items = [...document.querySelectorAll("#poolList .pool-item")];
+  return items.length === 3 && items[0].querySelector(".t").textContent === "Song A" && items[0].querySelector(".st").classList.contains("ready")
+    && items[2].querySelector(".st").textContent.includes("年齢制限") && document.querySelector("#poolCount").textContent === "1/3"
+    && document.querySelector("#poolProgress").textContent.includes("2/3");
+}));
+await tfill("#poolUrl", "https://www.youtube.com/playlist?list=PLmockPlaylist");
+await tclick("#poolAddBtn");
+await tfill("#poolUrl", "https://youtu.be/fffffffffff");
+await page.evaluate(() => document.querySelector("#poolUrl")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" })));
+await sleep(200);
+check("playlist URL and single video URL go to the bridge", bridgeIn.some(m => m.type === "pool-add-playlist" && m.url.includes("PLmockPlaylist")) && bridgeIn.some(m => m.type === "pool-add" && m.items && m.items[0].id === "fffffffffff"));
+await tclick('#poolList .pool-item[data-id="bbbbbbbbbbb"] [data-rm]');
+await tclick("#poolRetry");
+await page.evaluate(() => { if (history[0]) history[0].pinned = true; });
+await tclick("#poolAddPins");
+await sleep(200);
+check("remove, retry and pinned history reach the bridge", bridgeIn.some(m => m.type === "pool-remove" && m.id === "bbbbbbbbbbb") && bridgeIn.some(m => m.type === "pool-retry") && bridgeIn.some(m => m.type === "pool-add" && m.items.some(x => x.id === d0id)));
+await page.evaluate(() => { if (history[0]) { history[0].pinned = false; saveHistory(); } });
+check("pool export lists the ids", await page.evaluate(() => { if (typeof poolExportJson !== "function") return false; const j = JSON.parse(poolExportJson()); return j.kind === "pool" && j.items.map(x => x.id).join() === "aaaaaaaaaaa,bbbbbbbbbbb,eeeeeeeeeee"; }));
+bridgeSend({ type: "pool-error", code: "unavailable", msg: "x" });
+await sleep(150);
+check("playlist error shown", await page.evaluate(() => document.querySelector("#poolMsg")?.textContent.includes("取得できない")));
+await tclick("#detectBtn");
+await sleep(150);
+const askedOn = bridgeIn.some(m => m.type === "detect" && m.on === true);
+bridgeSend({ type: "detect-state", on: true });
+await sleep(150);
+check("auto-detect toggle", askedOn && await page.evaluate(() => document.querySelector("#detectBtn")?.textContent === "自動検出 ON"));
+await tclick("#poolClose");
+// A detected song: candidate bar; "→ D2" loads it at the heard position
+// and starts LipSync there.
+bridgeIn.length = 0;
+bridgeSend({ type: "detect", id: "ccccccccccc", title: "Song C", pos: 42.0, rate: 1, score: 0.52 });
+await sleep(200);
+check("detected song offered under the preview", await page.evaluate(() => { const b = document.querySelector("#detectBar"); return !!b && !b.hidden && b.querySelector(".detTitle").textContent === "Song C" && b.querySelectorAll(".detBtns button").length === 4; }));
+const tDet = Date.now();
+await tclick('#detectBar [data-det="1"]');
+let ld = null;
+for (let i = 0; i < 30; i++) { ld = await page.evaluate(() => ({ id: decks[1].id, target: lsTarget, exp: ytvjExpected(decks[1].sync, Date.now()) })); if (ld.id === "ccccccccccc") break; await sleep(100); }
+const elapsedDet = (Date.now() - tDet) / 1000;
+check("loading a detected song starts at the heard position with LipSync on", ld.id === "ccccccccccc" && ld.target === 1 && ld.exp > 42 && ld.exp < 42 + elapsedDet + 1.2 && bridgeIn.some(m => m.type === "video" && m.id === "ccccccccccc"), JSON.stringify({ ld, elapsedDet }));
+await sleep(1200);
+check("candidate bar marks the following deck", await page.evaluate(() => document.querySelector('#detectBar [data-det="1"]')?.textContent === "D2 追従中"));
+bridgeSend({ type: "detect", id: null });
+await sleep(150);
+check("candidate bar hides when nothing is detected", await page.evaluate(() => !!document.querySelector("#detectBar") && document.querySelector("#detectBar").hidden));
+await page.evaluate(() => { if (lsTarget === 1) toggleLipsync(1); ejectDeck(1); });
+
 // ---- Phase 2.5 ----
 // FALLBACK removed; deck label only on the preview, never the output.
 check("FALLBACK removed", await page.evaluate(() => !document.querySelector("#fallbackBtn")) && await outPage.evaluate(() => !document.querySelector("#stageFallback")));
@@ -788,6 +848,15 @@ if (searchPage) {
 }
 check("thumbnail send bar loads deck 2", hovOk && d2 === "aaaaaaaaaaa", `bar=${hovOk} deck2=${d2}`);
 check("send bar shows the result", !!searchPage && (await searchPage.locator("#ytvj-search-bridge .hov .msg").textContent().catch(() => "")).includes("D2"));
+// + POOL from the search window reaches the bridge (via the console).
+bridgeIn.length = 0;
+if (searchPage) {
+  await searchPage.hover("#thumb1");
+  await sleep(300);
+  await searchPage.click('#ytvj-search-bridge .hov button[data-pool]').catch(() => {});
+  await sleep(400);
+}
+check("+POOL in the search window adds to the pool", bridgeIn.some(m => m.type === "pool-add" && m.items && m.items[0].id === "ccccccccccc") && !!searchPage && (await searchPage.locator("#ytvj-search-bridge .hov .msg").textContent().catch(() => "")).includes("POOL"));
 // Watch page: the dock offers the current video -> deck 3.
 let d3 = null;
 if (searchPage) {

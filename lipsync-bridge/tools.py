@@ -33,20 +33,24 @@ def cache_path(video_id):
     return os.path.join(CACHE_DIR, f"{video_id}.v{FEAT_VERSION}.npy")
 
 
-def prune_cache():
-    """Drop the least recently used references beyond the limits."""
+def prune_cache(keep=()):
+    """Drop the least recently used references beyond the limits. Ids in
+    `keep` (the pool) are never dropped; pool.json is left alone."""
     try:
         files = [os.path.join(CACHE_DIR, f) for f in os.listdir(CACHE_DIR)]
     except FileNotFoundError:
         return
+    keep = {cache_path(i) for i in keep}
     # leftovers of interrupted runs or of older feature versions
     for f in files:
+        if os.path.basename(f) == "pool.json":
+            continue
         if not f.endswith(f".v{FEAT_VERSION}.npy"):
             try:
                 os.remove(f)
             except OSError:
                 pass
-    files = [f for f in files if f.endswith(f".v{FEAT_VERSION}.npy") and os.path.exists(f)]
+    files = [f for f in files if f.endswith(f".v{FEAT_VERSION}.npy") and os.path.exists(f) and f not in keep]
     files.sort(key=lambda f: os.path.getatime(f), reverse=True)
     total = 0
     for k, f in enumerate(files):
@@ -110,6 +114,38 @@ def classify_ytdlp_error(stderr):
     return "other"
 
 
+# Ids of the pool, kept out of pruning (set by the bridge).
+POOL_KEEP = set()
+
+
+def list_playlist(url):
+    """[(id, title)] of a YouTube playlist (or a single video URL), via
+    yt-dlp's flat listing (no media is fetched)."""
+    try:
+        r = subprocess.run([sys.executable, "-m", "yt_dlp", "-J", "--flat-playlist", "--no-warnings", url],
+                           capture_output=True, text=True, timeout=120)
+    except subprocess.TimeoutExpired:
+        raise RefError("other", "playlist listing timed out")
+    if r.returncode != 0 or not r.stdout.strip():
+        err = (r.stderr or "").strip()
+        raise RefError(classify_ytdlp_error(err), err[-300:] or "yt-dlp failed")
+    return parse_playlist_json(r.stdout)
+
+
+def parse_playlist_json(text):
+    import json
+    info = json.loads(text)
+    entries = info.get("entries")
+    if entries is None:  # a single video
+        entries = [info]
+    out = []
+    for e in entries:
+        vid = (e or {}).get("id")
+        if vid and len(vid) == 11:
+            out.append((vid, (e.get("title") or "").strip()))
+    return out
+
+
 def fetch_reference(video_id, log=print):
     """Return reference features for a YouTube video id (cached)."""
     cp = cache_path(video_id)
@@ -137,7 +173,7 @@ def fetch_reference(video_id, log=print):
     if len(feats) < 500:
         raise RefError("other", "reference too short or silent")
     np.save(cp, feats.astype(np.float16))
-    prune_cache()
+    prune_cache(POOL_KEEP)
     log(f"[lipsync] reference cached: {video_id} ({len(feats)} frames)")
     return feats
 

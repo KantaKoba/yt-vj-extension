@@ -218,7 +218,9 @@ class Matcher:
             resid = meas - pred
             self.pos = pred + 0.5 * resid
             if dt > 0:
-                self.rate += 0.08 * resid / max(dt, 0.1) + 0.1 * (best_r - self.rate)
+                # The position-error term is kept small: timestamp jitter
+                # of a few ms would otherwise shake the rate estimate.
+                self.rate += 0.04 * resid / max(dt, 0.1) + 0.1 * (best_r - self.rate)
                 self.rate = float(np.clip(self.rate, 0.85, 1.15))
             self.lock_score = 0.95 * self.lock_score + 0.05 * score
             self.tail_lock = tail if self.tail_lock is None else 0.9 * self.tail_lock + 0.1 * tail
@@ -285,6 +287,18 @@ class Matcher:
         if now < self.next_search_at:
             return None
         return self._search(live_feats, now)
+
+    def seed(self, pos, rate, t, score):
+        """Start tracking from a known position (the pool identifier
+        already located the song), skipping the search."""
+        self.state = "track"
+        self.pos, self.rate, self.conf = float(pos), float(rate), float(score)
+        self.lock_score, self.tail_lock = float(score), None
+        self.misses = 0
+        self.pending = self.jump_pending = None
+        self.lost_at = None
+        self.last_jump_check = t
+        self._last_t = t
 
     def relock(self, now=None):
         """Forget the lock (manual operation on the deck): search again."""

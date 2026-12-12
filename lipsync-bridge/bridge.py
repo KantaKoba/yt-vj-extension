@@ -27,6 +27,15 @@ WebSocket ws://127.0.0.1:8765 (JSON, field `type`)
     level {db, quiet, silent}                       ~5Hz
     devices {list:[{id,name,default}], current, error}
     status {msg}
+  pool (docs/pool-brief.md)
+  console -> bridge
+    pool-list | pool-add {items:[{id,title}]} | pool-add-playlist {url}
+    pool-remove {id} | pool-retry | detect {on}
+  bridge -> console
+    pool {items:[{id,title,state,code}], done, total, ready}
+    pool-error {code, msg}
+    detect {id, title, pos, rate, score} | detect {id: null}
+        pos: MV seconds of what is heard now; sent about every second
 """
 import argparse
 import asyncio
@@ -37,11 +46,13 @@ import numpy as np
 
 from features import extract, last_frame_lag, resample, SR, FPS
 from matcher import Matcher
+from pool import Identifier, Pool
 import tools
 
 SPAN_S = 14.0         # audio kept for feature extraction
 LIVE_S = 12.0         # features handed to the matcher
 TICK_S = 0.2          # matcher update interval
+DETECT_S = 1.0        # pool identification interval
 SILENCE_RMS = 0.004   # below this (about -48 dBFS) the DJ counts as silent
 QUIET_DB = -45.0      # warn: input level too low for matching
 
@@ -116,6 +127,11 @@ class Bridge:
         self.silent_since = None
         self.last_clock = None     # (t, pos, rate, playing, conf, state)
         self.audio = None
+        self.pool = Pool()
+        self.ident = Identifier()
+        self.detect_on = False
+        self.detected = None       # last broadcast detection id
+        self._pool_sent = 0.0
 
     # ---------- audio ----------
     def push_samples(self, block, t=None):
@@ -174,6 +190,7 @@ class Bridge:
         try:
             feats = await asyncio.to_thread(tools.fetch_reference, video_id)
             self.refs[video_id] = {"state": "ready", "feats": feats}
+            self.ident.set_ref(video_id, feats)
             await self.broadcast({"type": "ref", "id": video_id, "state": "ready"})
         except tools.RefError as e:
             self.refs[video_id] = {"state": "error", "code": e.code, "msg": str(e)}
@@ -188,6 +205,10 @@ class Bridge:
         r = self.refs.get(self.video_id)
         if r and r["state"] == "ready":
             self.matcher = Matcher(r["feats"].astype(np.float32))
+            # The pool identifier may already know where we are.
+            cur = self.ident.current
+            if cur and cur["id"] == self.video_id and time.monotonic() - cur["t"] < 5.0:
+                self.matcher.seed(cur["pos"], cur["rate"], cur["t"], cur["score"])
         else:
             self.matcher = None
         self.last_clock = None
@@ -200,6 +221,88 @@ class Bridge:
     def relock(self):
         if self.matcher:
             self.matcher.relock(time.monotonic())
+
+    # ---------- pool ----------
+    async def send_pool(self, ws=None, force=True):
+        now = time.monotonic()
+        if not force and now - self._pool_sent < 1.0:
+            return
+        self._pool_sent = now
+        msg = self.pool.summary()
+        if ws is not None:
+            await ws.send(json.dumps(msg))
+        else:
+            await self.broadcast(msg)
+
+    async def pool_add(self, pairs):
+        self.pool.add(pairs)
+        await self.send_pool()
+
+    async def pool_add_playlist(self, url):
+        try:
+            pairs = await asyncio.to_thread(tools.list_playlist, url)
+        except tools.RefError as e:
+            await self.broadcast({"type": "pool-error", "code": e.code, "msg": str(e)[-200:]})
+            return
+        if not pairs:
+            await self.broadcast({"type": "pool-error", "code": "empty", "msg": "no videos in the playlist"})
+            return
+        await self.pool_add(pairs)
+        await self.broadcast({"type": "status", "msg": f"pool: {len(pairs)} videos from the playlist"})
+
+    async def pool_worker(self):
+        """Analyse pool songs one at a time (cached ones load at once)."""
+        while True:
+            pending = [k for k, v in self.pool.items.items() if v["state"] == "pending"]
+            if not pending:
+                await asyncio.sleep(0.5)
+                continue
+            vid = pending[0]
+            item = self.pool.items[vid]
+            item["state"] = "loading"
+            await self.send_pool(force=False)
+            try:
+                feats = await asyncio.to_thread(tools.fetch_reference, vid)
+                item["state"], item["code"] = "ready", None
+                self.refs[vid] = {"state": "ready", "feats": feats}
+                self.ident.set_ref(vid, feats)
+            except tools.RefError as e:
+                item["state"], item["code"] = "error", e.code
+            except Exception:
+                item["state"], item["code"] = "error", "other"
+            await self.send_pool(force=not any(v["state"] == "pending" for v in self.pool.items.values()))
+
+    async def detect_loop(self):
+        while True:
+            await asyncio.sleep(DETECT_S)
+            if not self.detect_on or self.samples_t is None or len(self.samples) < int(8 * SR):
+                if self.detected is not None and not self.detect_on:
+                    self.detected = None
+                    await self.broadcast({"type": "detect", "id": None})
+                continue
+            if self.silent_since is not None:
+                continue
+            try:
+                cur = await asyncio.to_thread(self._detect_step)
+            except Exception as e:
+                print(f"[lipsync] detect error: {e}")
+                continue
+            if cur:
+                title = (self.pool.items.get(cur["id"]) or {}).get("title", "")
+                now = time.monotonic()
+                await self.broadcast({"type": "detect", "id": cur["id"], "title": title,
+                                      "pos": round(float(cur["pos"] + cur["rate"] * (now - cur["t"])), 3),
+                                      "rate": round(float(cur["rate"]), 3), "score": round(float(cur["score"]), 3)})
+                self.detected = cur["id"]
+            elif self.detected is not None:
+                self.detected = None
+                await self.broadcast({"type": "detect", "id": None})
+
+    def _detect_step(self):
+        self.ident.rebuild_if_needed()
+        span = self.samples
+        feats = extract(span)[-int(LIVE_S * FPS):]
+        return self.ident.step(feats, self.samples_t - last_frame_lag(len(span)))
 
     # ---------- devices ----------
     async def send_devices(self, ws=None, error=None):
@@ -269,6 +372,8 @@ class Bridge:
             for vid, r in self.refs.items():
                 await ws.send(json.dumps({"type": "ref", "id": vid, "state": r["state"],
                                           "code": r.get("code"), "msg": r.get("msg")}))
+            await self.send_pool(ws)
+            await ws.send(json.dumps({"type": "detect-state", "on": self.detect_on}))
             async for raw in ws:
                 try:
                     m = json.loads(raw)
@@ -285,6 +390,25 @@ class Bridge:
                     asyncio.create_task(self.send_devices(ws))
                 elif t == "device":
                     asyncio.create_task(self.set_device(m.get("id")))
+                elif t == "pool-list":
+                    asyncio.create_task(self.send_pool(ws))
+                elif t == "pool-add":
+                    pairs = [(x.get("id"), x.get("title", "")) for x in m.get("items", []) if isinstance(x, dict) and len(str(x.get("id", ""))) == 11]
+                    asyncio.create_task(self.pool_add(pairs))
+                elif t == "pool-add-playlist" and m.get("url"):
+                    asyncio.create_task(self.pool_add_playlist(m["url"]))
+                elif t == "pool-remove" and m.get("id"):
+                    self.pool.remove(m["id"])
+                    self.ident.drop(m["id"])
+                    asyncio.create_task(self.send_pool())
+                elif t == "pool-retry":
+                    for v in self.pool.items.values():
+                        if v["state"] == "error":
+                            v["state"], v["code"] = "pending", None
+                    asyncio.create_task(self.send_pool())
+                elif t == "detect":
+                    self.detect_on = bool(m.get("on"))
+                    await self.broadcast({"type": "detect-state", "on": self.detect_on})
         finally:
             self.clients.discard(ws)
 
@@ -346,7 +470,7 @@ async def main():
     bridge.loop = asyncio.get_running_loop()
     await websockets.serve(bridge.handle, "127.0.0.1", args.port)
     print(f"[lipsync] ws://127.0.0.1:{args.port}")
-    tasks = [bridge.clock_loop(), bridge.level_loop(), bridge.tick_loop()]
+    tasks = [bridge.clock_loop(), bridge.level_loop(), bridge.tick_loop(), bridge.pool_worker(), bridge.detect_loop()]
     if args.simulate:
         tasks.append(run_simulate(bridge, args.simulate, args.offset, args.rate))
     else:

@@ -22,7 +22,7 @@
   host.id = "ytvj-search-bridge";
   host.style.cssText = "all:initial;position:fixed;left:0;top:0;width:0;height:0;z-index:2147483647";
   const root = host.attachShadow({ mode: "open" });
-  const decks = [1, 2, 3, 4].map(n => `<button data-deck="${n - 1}">D${n}</button>`).join("");
+  const decks = [1, 2, 3, 4].map(n => `<button data-deck="${n - 1}">D${n}</button>`).join("") + `<button data-pool title="プール（曲の特定用）に追加">＋POOL</button>`;
   root.innerHTML = `<style>
     :host{all:initial}
     .bar{position:fixed;display:flex;gap:4px;align-items:center;padding:4px;background:rgba(10,10,12,.92);border:1px solid #3a3a44;border-top:2px solid #c8ff00;font:700 12px/1 ui-monospace,Consolas,monospace;color:#ecece6;box-shadow:0 2px 10px rgba(0,0,0,.5)}
@@ -42,6 +42,16 @@
   dock.style.cssText = "right:12px;top:64px";
 
   // Send a video to a console deck and show the outcome on the bar.
+  // Add a video to the pool (the console relays it to the bridge).
+  async function addPool(id, bar) {
+    const msg = bar.querySelector(".msg");
+    let ok = false;
+    try { const r = await chrome.runtime.sendMessage({ t: "ytvjSearchPool", id }); ok = !!(r && r.ok); msg.textContent = ok ? "✓ POOL" : (r && r.err === "bridge" ? "ブリッジ未接続" : "コンソールが開いていません"); }
+    catch (e) { msg.textContent = "コンソールが開いていません"; }
+    msg.classList.toggle("err", !ok);
+    clearTimeout(bar._msgT);
+    bar._msgT = setTimeout(() => { msg.textContent = ""; }, 1800);
+  }
   async function send(deck, id, bar) {
     const msg = bar.querySelector(".msg");
     let ok = false, text;
@@ -66,7 +76,11 @@
     curId = id;
     cur.hidden = !id;
   }
-  cur.addEventListener("click", e => { const b = e.target.closest("button[data-deck]"); if (b && curId) send(+b.dataset.deck, curId, dock); });
+  cur.addEventListener("click", e => {
+    const b = e.target.closest("button[data-deck], button[data-pool]");
+    if (!b || !curId) return;
+    if (b.hasAttribute("data-pool")) addPool(curId, dock); else send(+b.dataset.deck, curId, dock);
+  });
   window.addEventListener("yt-navigate-finish", syncCur);
   setInterval(syncCur, 500);
   syncCur();
@@ -91,7 +105,12 @@
   }, { capture: true, passive: true });
   hov.addEventListener("mouseenter", () => { overHov = true; clearTimeout(hideT); });
   hov.addEventListener("mouseleave", () => { overHov = false; hideHovSoon(); });
-  hov.addEventListener("click", e => { const b = e.target.closest("button[data-deck]"); if (b && hovId) { e.preventDefault(); e.stopPropagation(); send(+b.dataset.deck, hovId, hov); } });
+  hov.addEventListener("click", e => {
+    const b = e.target.closest("button[data-deck], button[data-pool]");
+    if (!b || !hovId) return;
+    e.preventDefault(); e.stopPropagation();
+    if (b.hasAttribute("data-pool")) addPool(hovId, hov); else send(+b.dataset.deck, hovId, hov);
+  });
   window.addEventListener("scroll", () => { if (!overHov) hov.hidden = true; }, { passive: true });
 
   // Sound of this tab (opens muted).

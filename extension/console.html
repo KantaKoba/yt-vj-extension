@@ -50,6 +50,7 @@
     <button id="blackoutBtn">BLACKOUT</button>
     <button id="labelBtn" class="active" title="プレビューにデッキ名を表示（出力には出ません）">ラベル</button>
     <button id="historyBtn">履歴</button>
+    <button id="poolBtn" title="曲の特定に使う MV のプール（LipSync ブリッジが必要）">プール</button>
     <button id="reloadExtBtn" class="hold" title="長押しで拡張を再読み込みする（更新スクリプト実行後）">拡張を再読込</button>
     <details id="advMenu"><summary>詳細</summary>
       <div class="advPanel">
@@ -90,6 +91,10 @@
       <div id="previewStage"><canvas id="pvCanvas" width="480" height="270"></canvas><div id="pvWait">ブリッジの映像を待っています…</div><div id="previewShield"></div></div>
       <span class="brk tl"></span><span class="brk tr"></span><span class="brk bl"></span><span class="brk br"></span>
     </div>
+    <div id="detectBar" class="detectBar" hidden>
+      <span class="micro">DETECT <b>▸</b></span><span class="detTitle"></span><span class="detPos micro"></span>
+      <span class="detBtns"></span>
+    </div>
     <div class="pvFoot"><span class="micro">+ PREVIEW <span id="pvRes">480×270</span> · CONSOLE COMPOSITE</span><span class="micro">BRIDGE <b id="pvFps">0</b> FPS / DECK +</span></div>
   </div>
   <!-- Mixer and SYSTEM share the right-hand column: side by side when
@@ -125,6 +130,15 @@
     <div id="decks"></div>
     <p class="hint">OBSには「出力ウィンドウ」を映してね（全画面ボタンで全画面にするとキャプチャしやすい）。音はこのコンソールのモニタープレイヤーから出るよ。音はデッキ選択と独立で、音量とミュートボタンで決まるよ。</p>
   </section>
+  <aside id="poolDrawer" class="drawer">
+    <div class="hist-head"><span>プール（曲の特定用）</span><span id="poolCount" class="micro"></span><button id="poolClose">×</button></div>
+    <p id="poolOffline" class="hint">LipSync ブリッジ（start-lipsync-bridge.bat）を起動すると使えます。</p>
+    <div class="poolRow"><input id="poolUrl" type="text" placeholder="YouTube の再生リスト（または動画）の URL"><button id="poolAddBtn">追加</button></div>
+    <div class="poolRow"><button id="detectBtn" title="マイクの音をプールと照合して、今の曲の候補を出す">自動検出 OFF</button><span id="poolProgress" class="micro"></span></div>
+    <div class="poolRow"><button id="poolAddPins" title="履歴のピン留めをプールに追加">ピン留めを追加</button><button id="poolRetry">失敗を再試行</button><button id="poolExport" title="プールの一覧（動画 ID）をファイルに保存">書き出し</button><button id="poolImport" title="書き出したファイルからプールに追加">読み込み</button><input id="poolFile" type="file" accept=".json,application/json" hidden></div>
+    <div id="poolMsg" class="micro warnText"></div>
+    <div id="poolList"></div>
+  </aside>
   <aside id="historyDrawer">
     <div class="hist-head"><span>ロード履歴</span><button id="histClear" title="ピン留め以外を削除">全削除</button><button id="histClose">×</button></div>
     <div id="historyList"></div>
