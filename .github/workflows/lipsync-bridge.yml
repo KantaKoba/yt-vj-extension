@@ -1,0 +1,81 @@
+# Builds the LipSync bridge as a Windows program (no Python needed on the
+# user's PC), runs the bridge tests and the build's self test, and keeps
+# the result:
+#   - every run: as a workflow artifact (for checking a branch)
+#   - on main (the release channel): as the asset of the release
+#     "lipsync-bridge-latest", which update.bat downloads.
+name: lipsync-bridge (Windows build)
+
+on:
+  push:
+    branches: [main, claude/spec-v2]
+    paths:
+      - "lipsync-bridge/**"
+      - ".github/workflows/lipsync-bridge.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: lipsync-bridge
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller
+
+      - name: Tests (no network, no audio device)
+        run: |
+          $env:YTVJ_NATIVE_DIR = "$env:RUNNER_TEMP\nmh"
+          python -B test_matcher.py
+          python -B test_pool.py
+          python -B test_bridge.py
+          python -B test_bridge_pool.py
+          python -B test_native.py
+
+      - name: Build
+        run: |
+          pyinstaller --noconfirm --clean --onedir --console --name ytvj-lipsync `
+            --collect-all yt_dlp_ejs --collect-all sounddevice --collect-all av `
+            --collect-submodules websockets bridge.py
+
+      - name: Self test of the build
+        run: |
+          .\dist\ytvj-lipsync\ytvj-lipsync.exe --selftest
+          if ($LASTEXITCODE -ne 0) { throw "selftest failed" }
+
+      - name: Package
+        run: |
+          Copy-Item README.md dist\ytvj-lipsync\
+          Compress-Archive -Path dist\ytvj-lipsync\* -DestinationPath ..\ytvj-lipsync-win.zip -Force
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: ytvj-lipsync-win
+          path: ytvj-lipsync-win.zip
+
+      - name: Publish (main only)
+        if: github.ref == 'refs/heads/main'
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view lipsync-bridge-latest 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create lipsync-bridge-latest --title "LipSync bridge (latest)" --notes "Windows build of lipsync-bridge. update.bat installs it." --prerelease
+          }
+          gh release upload lipsync-bridge-latest ytvj-lipsync-win.zip --clobber
