@@ -52,8 +52,35 @@ await ctx.route("**://www.youtube-nocookie.com/mock-media.webm", route => {
 });
 // History thumbnails: never reach the network from tests.
 await ctx.route("**://i.ytimg.com/**", route => route.fulfill({ contentType: "image/png", body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64") }));
+// Search window: youtube.com pages (not oembed / embed) are served by a
+// mock with thumbnail links and a watch page, so the send bar can be
+// exercised offline.
+const thumbPng = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+const mockYtPage = (body) => `<!doctype html><html><head><meta charset="utf-8"><title>YouTube (mock)</title></head><body style="margin:0;background:#fff">${body}</body></html>`;
+await ctx.route(url => url.hostname === "www.youtube.com" && !url.pathname.startsWith("/oembed") && !url.pathname.startsWith("/embed"), route => {
+  const u = new URL(route.request().url());
+  const body = u.pathname === "/watch"
+    ? `<h1 id="watch-title">watch ${u.searchParams.get("v")}</h1>`
+    : `<div style="padding:120px 20px">${["aaaaaaaaaaa", "ccccccccccc"].map((v, k) => `<a id="thumb${k}" href="/watch?v=${v}" style="display:inline-block;margin:10px"><img src="${thumbPng}" width="320" height="180"></a>`).join("")}<a id="textlink" href="/watch?v=ddddddddddd">text link</a></div>`;
+  return route.fulfill({ contentType: "text/html", body: mockYtPage(body) });
+});
 await ctx.route("**://www.youtube.com/oembed**", route =>
   route.fulfill({ contentType: "application/json", body: JSON.stringify({ title: "Mock MV" }) }));
+
+// LipSync bridge mock (ws://127.0.0.1:8765): records what the console
+// sends and lets the test push clock / ref / level / devices messages.
+const bridgeIn = [];
+let bridgeRoute = null;
+await ctx.routeWebSocket("ws://127.0.0.1:8765/", ws => {
+  bridgeRoute = ws;
+  ws.onMessage(msg => {
+    let m; try { m = JSON.parse(msg); } catch (e) { return; }
+    bridgeIn.push(m);
+    if (m.type === "devices") ws.send(JSON.stringify({ type: "devices", list: [{ id: 3, name: "マイク (Realtek Audio)", default: true }, { id: 5, name: "Line In (USB Audio)", default: false }], current: 3, error: null }));
+  });
+});
+const bridgeSend = o => { if (bridgeRoute) bridgeRoute.send(JSON.stringify(o)); };
+const lsClock = o => bridgeSend(Object.assign({ type: "clock", rate: 1, playing: true, conf: 0.8, state: "track", hold: false }, o));
 
 let sw = ctx.serviceWorkers()[0];
 if (!sw) sw = await ctx.waitForEvent("serviceworker", { timeout: 15000 });
@@ -223,18 +250,58 @@ check("no tabCapture permission or capture path", !manifest.permissions.includes
   await page.evaluate(() => typeof monSnapStream === "undefined" && typeof ensureMonSnapStream === "undefined") &&
   await outPageEarly.evaluate(() => typeof snapStream === "undefined" && typeof ensureSnapStream === "undefined"));
 check("no watch-page content script", !manifest.content_scripts.some(c => c.js.includes("content.js")) && !fs.existsSync(path.join(extPath, "content.js")));
-// End of video restarts from the beginning
-await page.evaluate(() => seekTo(0, 59.3));
-let restarted = false;
-for (let i = 0; i < 60; i++) {
-  try {
-    const f = page.frames().find(fr => fr.url().includes("youtube-nocookie.com/embed"));
-    const st = await f.evaluate(() => { const v = document.querySelector("video"); return { ct: v.currentTime, paused: v.paused }; });
-    if (st.ct < 3 && !st.paused) { restarted = true; break; }
-  } catch (e) { /* frame navigating during restart: retry */ }
-  await sleep(150);
-}
-check("video restarts at end", restarted);
+// End of video restarts from the beginning. Replaced after the user's
+// "Deck 3 does not loop" report: the old check only watched the player,
+// which also passed when the player restarted itself while the shared
+// clock stayed at the end. Now the clock must restart and the monitor
+// must follow it and stay with it.
+const endRestart = (i) => page.evaluate(async (i) => {
+  const d = decks[i];
+  seekTo(i, d.sync.duration - 0.7);
+  const t0 = Date.now();
+  let at = null;
+  while (Date.now() - t0 < 4000) {
+    await new Promise(r => setTimeout(r, 30));
+    if (at == null && ytvjExpected(d.sync, Date.now()) < 2) at = Date.now();
+    if (at != null && Date.now() - at > 1000) break;
+  }
+  const ds = d.player.domState, exp = ytvjExpected(d.sync, Date.now());
+  return { restartedMs: at && at - t0, clock: +exp.toFixed(2), monitor: ds ? +ds.pos.toFixed(2) : null, playing: ds ? !ds.paused : null };
+}, i);
+await page.waitForFunction(() => decks[0].sync.duration > 0, null, { timeout: 10000 });
+// The failure was a race, so one pass proves little: three in a row.
+const endOk = r => r.restartedMs != null && r.clock < 3 && r.monitor != null && Math.abs(r.monitor - r.clock) < 0.5 && r.playing;
+const er1 = [];
+for (let k = 0; k < 3; k++) er1.push(await endRestart(0));
+check("video restarts at end (clock and player, 3 in a row)", er1.every(endOk), JSON.stringify(er1));
+
+// v6.11 report: a skip past ~80% went back to 0:00. The deck may only
+// restart when the video really is at its end. Reproduced with reports
+// injected from the embed (as the bridge would send them):
+// The bridge reports ~10 times a second, so a fake report is repeated
+// every 20ms for `ms` to be the one the console acts on.
+const fakeState = (extra, ms = 700) => frame.evaluate(([x, ms]) => new Promise(res => {
+  const v = document.querySelector("video");
+  const send = () => window.parent.postMessage(Object.assign({ ytvjDom: 1, type: "state", pos: v.currentTime, paused: false, readyState: 4, duration: v.duration, seeking: false, rate: 1, muted: false, volume: 1, ended: false, ad: false }, x), "*");
+  const iv = setInterval(send, 20); send();
+  setTimeout(() => { clearInterval(iv); res(); }, ms);
+}), [extra, ms]);
+// (a) an "ended" report mid-video (a short element duration, an ad end)
+await page.evaluate(() => seekTo(0, 20)); await sleep(800);
+await fakeState({ ended: true }); await sleep(300);
+let expNow = await page.evaluate(() => ytvjExpected(decks[0].sync, Date.now()));
+check("a stray 'ended' mid-video does not send the deck to 0:00", expNow > 19, `exp=${expNow.toFixed(2)}`);
+// (b) a wrong short duration (e.g. an ad's) and a skip past it
+await page.evaluate(() => { decks[0].sync.duration = 30; seekTo(0, 45); }); await sleep(1200);
+const durFix = await page.evaluate(() => ({ exp: ytvjExpected(decks[0].sync, Date.now()), dur: decks[0].sync.duration }));
+check("a short stored duration is corrected, the skip is kept", durFix.exp > 44.5 && durFix.exp < 48 && durFix.dur > 55, JSON.stringify(durFix));
+// (c) an ad's duration never becomes the video's
+const adRun = fakeState({ ad: true, duration: 15 }, 900);
+await sleep(500);
+const pdur = await page.evaluate(() => ({ player: decks[0].player.duration, sync: decks[0].sync.duration }));
+await adRun;
+check("an ad's duration is ignored", pdur.player > 55 && pdur.sync > 55, JSON.stringify(pdur));
+await sleep(300);
 
 // Seek bar click to ~50% (wait for duration first: a click before the
 // duration lands seeks to 0)
@@ -251,6 +318,19 @@ await page.mouse.click(box.x, box.y);
 let ct50 = 0;
 for (let i = 0; i < 60; i++) { ct50 = await mockCt(); if (ct50 > 25 && ct50 < 35) break; await sleep(100); }
 check("seek bar click seeks to ~50%", ct50 > 25 && ct50 < 35, `ct=${ct50.toFixed(1)}`);
+
+// Seeks must never reload the player. Real YouTube's API reports -1
+// after the bridge seeks the element (mirrored by the mock); the old
+// watchdog read that as "stuck" and reloaded the player on every seek
+// made more than 8s after LOAD (user report: videos would not load /
+// could not be played to the end).
+await page.evaluate(() => { const p = decks[0].player, r = p.reload.bind(p); window.__reloads = 0; p.reload = (...a) => { window.__reloads++; return r(...a); }; });
+for (const t of [20, 40, 50]) { await page.evaluate(t => seekTo(0, t), t); await sleep(700); }
+await sleep(1500);
+const rl = await page.evaluate(() => window.__reloads);
+const apiSt = await frame.evaluate(() => window.__mock.playerState);
+check("seeks do not reload the player (API reports -1 after a DOM seek)", rl === 0 && apiSt === -1, `reloads=${rl} apiState=${apiSt}`);
+check("console reads the live state from the bridge", await page.evaluate(() => typeof ytvjLiveState === "function" && ytvjLiveState(decks[0].player) === 1 && decks[0].outState === 1), await page.evaluate(() => JSON.stringify({ live: typeof ytvjLiveState === "function" ? ytvjLiveState(decks[0].player) : null, out: decks[0].outState })));
 
 // Blend mode via mixer select
 await page.selectOption('[data-blend="0"]', "difference");
@@ -479,6 +559,223 @@ const roWrites = await page.evaluate(async () => {
 });
 check("read-outs write only on change", roWrites === 0, String(roWrites) + " " + JSON.stringify(await page.evaluate(() => (window.__roW || []).slice(0, 12))));
 
+// ---- Phase 4 Step B fixes (user report on v6.9.0) ----
+// 1) Monitors scrolled out of view: Chrome stops rAF in that iframe, so
+// the bridge must keep stepping on its timer. Preview frames keep coming
+// and the monitor player stays on the shared clock.
+await page.setViewportSize({ width: 1280, height: 360 });
+await page.evaluate(() => { document.activeElement && document.activeElement.blur(); window.scrollTo(0, 0); });
+await sleep(1500);
+const off = await page.evaluate(async () => {
+  const r = decks[0].el.querySelector(".monitor").getBoundingClientRect();
+  const offscreen = r.top >= innerHeight;
+  const n0 = decks[0]._pvN || 0;
+  await new Promise(res => setTimeout(res, 1500));
+  const ds = decks[0].player.domState;
+  return { offscreen, fps: ((decks[0]._pvN || 0) - n0) / 1.5, driftMs: ds ? Math.round((ds.pos - ytvjExpected(decks[0].sync, Date.now())) * 1000) : null };
+});
+check("preview frames keep coming with the monitor offscreen", off.offscreen && off.fps >= 8, JSON.stringify(off));
+check("offscreen monitor stays on the shared clock", off.offscreen && off.driftMs != null && Math.abs(off.driftMs) < 300, JSON.stringify(off));
+// 2) PROGRAM block: SYSTEM never drops under the preview; at a medium
+// width it sits under the mixer in the right-hand column.
+await page.setViewportSize({ width: 1530, height: 860 });
+await sleep(300);
+check("SYSTEM stays in the right column (1530px)", await page.evaluate(() => {
+  const pv = document.querySelector("#previewBox").getBoundingClientRect(), sys = document.querySelector(".sysPanel")?.getBoundingClientRect(), mx = document.querySelector("#mixer").getBoundingClientRect();
+  return !!sys && sys.left >= pv.right - 1 && sys.top >= mx.bottom - 1;
+}));
+await page.setViewportSize({ width: 1280, height: 720 });
+// 3) Numbers are not set in CosmicIndustry (5/S, 4/Y, 1/I look alike).
+check("numbers use a font with distinct 5/S and 4/Y", await page.evaluate(() => {
+  const ff = el => getComputedStyle(el).fontFamily;
+  const els = [document.querySelector("#targetBpm"), decks[0].srcInput, decks[0].el.querySelector('[data-n="5000"]'), decks[0].rateEl, document.querySelector('[data-mchval="0"]')];
+  return els.every(e => e && /Orbitron/.test(ff(e).split(",")[0]));
+}));
+
+// ---- Phase 4 Step B tuning ----
+// Transport fits one line at a 4-across deck width.
+await page.setViewportSize({ width: 1530, height: 860 });
+await sleep(400);
+check("transport row on one line (4 decks across)", await page.evaluate(() => {
+  const bs = [...decks[0].toggleBtn.parentElement.querySelectorAll("button")];
+  // Same line = same vertical centre (the play button is taller).
+  const mids = bs.map(b => { const r = b.getBoundingClientRect(); return r.top + r.height / 2; });
+  return bs.length === 7 && Math.max(...mids) - Math.min(...mids) < 2 && getComputedStyle(document.querySelector("#decks")).gridTemplateColumns.split(" ").length === 4;
+}), await page.evaluate(() => JSON.stringify({ cols: getComputedStyle(document.querySelector("#decks")).gridTemplateColumns, tops: [...decks[0].toggleBtn.parentElement.querySelectorAll("button")].map(b => Math.round(b.getBoundingClientRect().top) + ":" + Math.round(b.getBoundingClientRect().width)) })));
+// Preview resolution follows the on-screen size, 480..800 in steps of 32,
+// and the bridge sends frames at that width (or the video's own width).
+const pvRes = await page.evaluate(async () => {
+  const cv = document.querySelector("#pvCanvas");
+  const want = Math.max(480, Math.min(800, Math.round(document.querySelector("#previewStage").getBoundingClientRect().width * devicePixelRatio / 32) * 32));
+  await new Promise(r => setTimeout(r, 800));
+  return { w: cv.width, h: cv.height, want, frameW: decks[0]._pvImg ? decks[0]._pvImg.width : null, label: document.querySelector("#pvRes")?.textContent };
+});
+const vidW = await frame.evaluate(() => document.querySelector("video").videoWidth);
+check("preview resolution fits the display (480-800)", pvRes.w === pvRes.want && pvRes.w > 480 && pvRes.h === Math.round(pvRes.w * 9 / 16) && pvRes.label === `${pvRes.w}×${pvRes.h}`, JSON.stringify(pvRes));
+check("bridge frames at the preview width", pvRes.frameW === Math.min(pvRes.w, vidW), `frame=${pvRes.frameW} video=${vidW}`);
+// Background depth: grid at half, diagonals at a quarter of the scroll,
+// and both still cover the window at the bottom of the page.
+const par = await page.evaluate(async () => {
+  window.scrollTo(0, 300);
+  await new Promise(r => setTimeout(r, 200));
+  const ty = el => { const m = getComputedStyle(el).transform.match(/matrix\(([^)]+)\)/); return m ? +m[1].split(",")[5] : 0; };
+  const g = document.querySelector(".bgGrid"), dl = document.querySelector(".diagLayer");
+  const at300 = g && dl ? [ty(g), ty(dl)] : null;
+  window.scrollTo(0, document.documentElement.scrollHeight);
+  await new Promise(r => setTimeout(r, 200));
+  const covers = g && dl ? g.getBoundingClientRect().bottom >= innerHeight - 1 && dl.getBoundingClientRect().bottom >= innerHeight - 1 : false;
+  window.scrollTo(0, 0);
+  return { at300, covers };
+});
+check("background drifts slower than the page", !!par.at300 && par.at300[0] === -150 && par.at300[1] === -75 && par.covers, JSON.stringify(par));
+check("TARGET BPM explains itself", await page.evaluate(() => (document.querySelector("#targetBpm").title || "").includes("SYNC")));
+await page.setViewportSize({ width: 1280, height: 720 });
+
+// ---- Phase 5: LipSync (docs/phase5-lipsync-spec.md 9) ----
+for (let i = 0; i < 60 && !bridgeIn.some(m => m.type === "prefetch"); i++) await sleep(100);
+const d0id = await page.evaluate(() => decks[0].id);
+check("bridge: devices asked and loaded deck prefetched", bridgeIn.some(m => m.type === "devices") && bridgeIn.some(m => m.type === "prefetch" && m.id === d0id), JSON.stringify(bridgeIn.slice(0, 6)));
+await sleep(200);
+check("input devices listed in 詳細", await page.evaluate(() => [...document.querySelectorAll("#lsDevice option")].map(o => o.textContent).join("|").includes("Line In")));
+await page.evaluate(() => { const s = document.querySelector("#lsDevice"); if (s) { s.value = "5"; s.dispatchEvent(new Event("change")); } });
+await sleep(200);
+check("choosing an input tells the bridge", bridgeIn.some(m => m.type === "device" && m.id === 5));
+bridgeSend({ type: "level", db: -52, quiet: true, silent: false });
+await sleep(200);
+check("quiet input is flagged", await page.evaluate(() => { const t = document.querySelector("#lsLevelText"); return !!t && t.textContent === "音が小さい" && t.classList.contains("warn"); }));
+// LIPSYNC on deck 1: the bridge is told which video to follow.
+bridgeIn.length = 0;
+await page.evaluate(() => decks[0].lsBtn.click());
+await sleep(300);
+check("LIPSYNC ON sends the video and a relock", bridgeIn.some(m => m.type === "video" && m.id === d0id) && bridgeIn.some(m => m.type === "relock"));
+bridgeSend({ type: "ref", id: d0id, state: "error", code: "age", msg: "Sign in to confirm your age" });
+await sleep(1200);
+check("reference error shown on the deck", await page.evaluate(() => decks[0].lsStateEl.textContent.includes("年齢制限")));
+bridgeSend({ type: "ref", id: d0id, state: "ready" });
+await sleep(3300); // the 500ms target hold has passed
+const lsState = () => page.evaluate(() => ({ exp: ytvjExpected(decks[0].sync, Date.now()), rate: decks[0].sync.rate, base: effRate(decks[0]) }));
+// Big offset: two agreeing clocks move the deck.
+let st = await lsState();
+lsClock({ pos: st.exp + 5 }); await sleep(60); lsClock({ pos: st.exp + 5.06 }); await sleep(300);
+let st2 = await lsState();
+// Moved by the 5s offset plus the time that passed (well under 0.8s).
+const jumped = st2.exp - st.exp - 5;
+check("position jump beyond 0.6s (confirmed twice)", jumped > 0 && jumped < 0.8, JSON.stringify({ before: st.exp, after: st2.exp }));
+// One clock alone does not move the deck.
+st = await lsState();
+lsClock({ pos: st.exp + 9 }); await sleep(300);
+st2 = await lsState();
+check("a single far clock is not enough to jump", st2.exp - st.exp < 1, JSON.stringify({ d: st2.exp - st.exp }));
+lsClock({ pos: st2.exp }); await sleep(100);
+// Video ahead by 0.2s: rate trimmed to the -8% limit of the human's base.
+st = await lsState();
+lsClock({ pos: st.exp - 0.2 }); await sleep(250);
+st2 = await lsState();
+check("assist trims the rate within -8% of the base", Math.abs(st2.rate / st2.base - 0.92) < 0.005, JSON.stringify(st2));
+// Ahead by 0.05s: a proportional trim (-0.6 x 0.038 = -2.3%).
+st = await lsState();
+lsClock({ pos: st.exp - 0.05 }); await sleep(250);
+st2 = await lsState();
+check("small error: proportional trim", st2.rate / st2.base < 0.995 && st2.rate / st2.base > 0.96, JSON.stringify(st2));
+// Low confidence: hands off, back to the human's rate.
+st = await lsState();
+lsClock({ pos: st.exp - 0.3, conf: 0.2 }); await sleep(250);
+st2 = await lsState();
+check("low confidence leaves the deck at the base rate", Math.abs(st2.rate - st2.base) < 1e-6 && Math.abs(st2.exp - st.exp) < 0.5, JSON.stringify(st2));
+// BPM assist display: the DJ runs 1.2% faster than the set rate.
+for (let k = 0; k < 60; k++) { const s3 = await lsState(); lsClock({ pos: s3.exp, rate: s3.base * 1.012 }); await sleep(15); }
+await sleep(1100);
+const assistTxt = await page.evaluate(() => decks[0].lsAssistEl?.textContent);
+check("BPM assist shows how much faster the DJ is", /DJ \+1\.[0-2]%/.test(assistTxt), assistTxt);
+check("SYSTEM shows TRACK D01", await page.evaluate(() => document.querySelector("#sysLs").textContent === "TRACK D01"));
+// Offset keys: X +0.1, Shift+Z -0.02, saved per video.
+await page.evaluate(() => { decks[0].lsOffset = 0; document.activeElement && document.activeElement.blur(); });
+await page.keyboard.press("x"); await page.keyboard.press("Shift+z");
+await sleep(200);
+check("Z/X set the per-video offset", await page.evaluate(async id => { const p = (await chrome.storage.local.get("v_" + id))["v_" + id]; return Math.abs(decks[0].lsOffset - 0.08) < 1e-9 && p && Math.abs(p.lsOffset - 0.08) < 1e-9 && decks[0].lsOfsEl?.textContent === "OFS +0.08s"; }, d0id));
+// TAP OFS: "the video is right now" -> offset = video - heard.
+st = await lsState();
+lsClock({ pos: st.exp - 0.3 }); await sleep(30);
+await page.evaluate(() => decks[0].el.querySelector('[data-act="lstap"]')?.click());
+const ofs = await page.evaluate(() => decks[0].lsOffset);
+check("TAP OFS takes the current difference as the offset", Math.abs(ofs - 0.3) < 0.06, String(ofs));
+// Manual operation: relock sent and the clock ignored for a while.
+bridgeIn.length = 0;
+await page.evaluate(() => nudge(0, 1000));
+st = await lsState();
+lsClock({ pos: st.exp + 8 }); await sleep(60); lsClock({ pos: st.exp + 8 }); await sleep(300);
+st2 = await lsState();
+check("manual operation: relock and hold", bridgeIn.some(m => m.type === "relock") && Math.abs(st2.exp - st.exp) < 1.5, JSON.stringify({ d: st2.exp - st.exp }));
+// OFF: back to the base rate.
+await sleep(3200);
+st = await lsState();
+lsClock({ pos: st.exp + (await page.evaluate(() => decks[0].lsOffset)) - 0.2 }); await sleep(250);
+await page.evaluate(() => decks[0].lsBtn.click());
+await sleep(200);
+st2 = await lsState();
+check("LIPSYNC OFF restores the human's rate", Math.abs(st2.rate - st2.base) < 1e-6 && await page.evaluate(() => !decks[0].lipsync), JSON.stringify(st2));
+await page.evaluate(() => { decks[0].lsOffset = 0; });
+
+// ---- Phase 5.5: pool and song detection (docs/pool-brief.md) ----
+// (Tolerant clicks/fills: on an old build these elements do not exist
+// and the checks must FAIL rather than abort the run.)
+const tclick = sel => page.evaluate(s => document.querySelector(s)?.click(), sel);
+const tfill = (sel, v) => page.evaluate(([s, v]) => { const e = document.querySelector(s); if (e) e.value = v; }, [sel, v]);
+bridgeIn.length = 0;
+await tclick("#poolBtn");
+await sleep(200);
+check("pool drawer asks the bridge for the list", bridgeIn.some(m => m.type === "pool-list") && await page.evaluate(() => document.querySelector("#poolDrawer").classList.contains("open") && document.querySelector("#poolDrawer").classList.contains("online")));
+bridgeSend({ type: "pool", items: [{ id: "aaaaaaaaaaa", title: "Song A", state: "ready" }, { id: "bbbbbbbbbbb", title: "Song B", state: "loading" }, { id: "eeeeeeeeeee", title: "Song E", state: "error", code: "age" }], done: 2, total: 3, ready: 1 });
+await sleep(200);
+check("pool list shows titles, states and progress", await page.evaluate(() => {
+  const items = [...document.querySelectorAll("#poolList .pool-item")];
+  return items.length === 3 && items[0].querySelector(".t").textContent === "Song A" && items[0].querySelector(".st").classList.contains("ready")
+    && items[2].querySelector(".st").textContent.includes("年齢制限") && document.querySelector("#poolCount").textContent === "1/3"
+    && document.querySelector("#poolProgress").textContent.includes("2/3");
+}));
+await tfill("#poolUrl", "https://www.youtube.com/playlist?list=PLmockPlaylist");
+await tclick("#poolAddBtn");
+await tfill("#poolUrl", "https://youtu.be/fffffffffff");
+await page.evaluate(() => document.querySelector("#poolUrl")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" })));
+await sleep(200);
+check("playlist URL and single video URL go to the bridge", bridgeIn.some(m => m.type === "pool-add-playlist" && m.url.includes("PLmockPlaylist")) && bridgeIn.some(m => m.type === "pool-add" && m.items && m.items[0].id === "fffffffffff"));
+await tclick('#poolList .pool-item[data-id="bbbbbbbbbbb"] [data-rm]');
+await tclick("#poolRetry");
+await page.evaluate(() => { if (history[0]) history[0].pinned = true; });
+await tclick("#poolAddPins");
+await sleep(200);
+check("remove, retry and pinned history reach the bridge", bridgeIn.some(m => m.type === "pool-remove" && m.id === "bbbbbbbbbbb") && bridgeIn.some(m => m.type === "pool-retry") && bridgeIn.some(m => m.type === "pool-add" && m.items.some(x => x.id === d0id)));
+await page.evaluate(() => { if (history[0]) { history[0].pinned = false; saveHistory(); } });
+check("pool export lists the ids", await page.evaluate(() => { if (typeof poolExportJson !== "function") return false; const j = JSON.parse(poolExportJson()); return j.kind === "pool" && j.items.map(x => x.id).join() === "aaaaaaaaaaa,bbbbbbbbbbb,eeeeeeeeeee"; }));
+bridgeSend({ type: "pool-error", code: "unavailable", msg: "x" });
+await sleep(150);
+check("playlist error shown", await page.evaluate(() => document.querySelector("#poolMsg")?.textContent.includes("取得できない")));
+await tclick("#detectBtn");
+await sleep(150);
+const askedOn = bridgeIn.some(m => m.type === "detect" && m.on === true);
+bridgeSend({ type: "detect-state", on: true });
+await sleep(150);
+check("auto-detect toggle", askedOn && await page.evaluate(() => document.querySelector("#detectBtn")?.textContent === "自動検出 ON"));
+await tclick("#poolClose");
+// A detected song: candidate bar; "→ D2" loads it at the heard position
+// and starts LipSync there.
+bridgeIn.length = 0;
+bridgeSend({ type: "detect", id: "ccccccccccc", title: "Song C", pos: 42.0, rate: 1, score: 0.52 });
+await sleep(200);
+check("detected song offered under the preview", await page.evaluate(() => { const b = document.querySelector("#detectBar"); return !!b && !b.hidden && b.querySelector(".detTitle").textContent === "Song C" && b.querySelectorAll(".detBtns button").length === 4; }));
+const tDet = Date.now();
+await tclick('#detectBar [data-det="1"]');
+let ld = null;
+for (let i = 0; i < 30; i++) { ld = await page.evaluate(() => ({ id: decks[1].id, target: lsTarget, exp: ytvjExpected(decks[1].sync, Date.now()) })); if (ld.id === "ccccccccccc") break; await sleep(100); }
+const elapsedDet = (Date.now() - tDet) / 1000;
+check("loading a detected song starts at the heard position with LipSync on", ld.id === "ccccccccccc" && ld.target === 1 && ld.exp > 42 && ld.exp < 42 + elapsedDet + 1.2 && bridgeIn.some(m => m.type === "video" && m.id === "ccccccccccc"), JSON.stringify({ ld, elapsedDet }));
+await sleep(1200);
+check("candidate bar marks the following deck", await page.evaluate(() => document.querySelector('#detectBar [data-det="1"]')?.textContent === "D2 追従中"));
+bridgeSend({ type: "detect", id: null });
+await sleep(150);
+check("candidate bar hides when nothing is detected", await page.evaluate(() => !!document.querySelector("#detectBar") && document.querySelector("#detectBar").hidden));
+await page.evaluate(() => { if (lsTarget === 1) toggleLipsync(1); ejectDeck(1); });
+
 // ---- Phase 2.5 ----
 // FALLBACK removed; deck label only on the preview, never the output.
 check("FALLBACK removed", await page.evaluate(() => !document.querySelector("#fallbackBtn")) && await outPage.evaluate(() => !document.querySelector("#stageFallback")));
@@ -494,9 +791,10 @@ check("FX and captions folded", await page.evaluate(() => {
 check("diagnostics folded", await page.evaluate(() => !!decks[0].statusEl.closest("details") && !!decks[0].el.querySelector('[data-act="reloadmon"]').closest("details")));
 check("LIPSYNC calibration and UI crop in details", await page.evaluate(() => !!document.querySelector("#lsCalib").closest("#advMenu") && !!document.querySelector("#cropBtn").closest("#advMenu")));
 // Key help matches the code.
-// Phase 3.5 replaced this check: Z/X (crossfader) are gone with the
-// crossfader, so the help must list the arrows and no longer Z/X.
-check("key help lists arrows, no Z/X", await page.evaluate(() => { const t = document.querySelector("#keyHelp").textContent; return t.includes("±1秒") && !t.includes("Z / X"); }));
+// Phase 3.5 replaced this check (Z/X left with the crossfader); Phase 5
+// replaced it again: Z/X now set the LipSync offset, so the help must
+// list them for that and must not mention a crossfader.
+check("key help: arrows, Z/X for the LipSync offset, no crossfader", await page.evaluate(() => { const t = document.querySelector("#keyHelp").textContent; return t.includes("±1秒") && t.includes("Z / X") && t.includes("ずらし量") && !t.includes("クロスフェーダー"); }));
 // Keyboard target mark follows 1-4.
 check("keyboard target marked", await page.evaluate(() => decks[0].el.classList.contains("kbd-target")));
 await page.keyboard.press("2");
@@ -547,6 +845,106 @@ await sleep(800);
 await page.mouse.up();
 await sleep(200);
 check("eject fires on long press", await page.evaluate(() => decks[0].id === null));
+
+// ---- Phase 4.5: search window (docs/search-window-spec.md) ----
+const searchWins = () => sw.evaluate(async () => (await chrome.windows.getAll({ populate: true })).filter(w => w.tabs.some(t => (t.url || t.pendingUrl || "").startsWith("https://www.youtube.com/"))).map(w => ({ id: w.id, type: w.type, tab: w.tabs[0].id, muted: !!(w.tabs[0].mutedInfo && w.tabs[0].mutedInfo.muted) })));
+let searchPage = null;
+if (await page.evaluate(() => !!document.querySelector("#searchBtn"))) {
+  // The window opens blank, is muted, then navigates to YouTube.
+  await page.click("#searchBtn");
+  for (let i = 0; i < 50 && !searchPage; i++) {
+    searchPage = ctx.pages().find(p => p.url().startsWith("https://www.youtube.com/")) || null;
+    if (!searchPage) await sleep(200);
+  }
+}
+await sleep(1500);
+let sws = await searchWins();
+check("search opens one muted popup with YouTube", !!searchPage && sws.length === 1 && sws[0].type === "popup" && sws[0].muted, JSON.stringify(sws));
+await page.bringToFront();
+await page.click("#searchBtn").catch(() => {});
+await sleep(800);
+check("search again reuses the same window", (await searchWins()).length === 1);
+// Send bar on a thumbnail (hover) -> deck 2.
+let hovOk = false, d2 = null;
+if (searchPage) {
+  await searchPage.waitForSelector("#ytvj-search-bridge", { state: "attached", timeout: 8000 }).catch(() => {});
+  await searchPage.hover("#thumb0");
+  await sleep(300);
+  hovOk = await searchPage.locator('#ytvj-search-bridge .hov button[data-deck="1"]').isVisible().catch(() => false);
+  if (hovOk) await searchPage.click('#ytvj-search-bridge .hov button[data-deck="1"]');
+  for (let i = 0; i < 30; i++) { d2 = await page.evaluate(() => decks[1].id); if (d2 === "aaaaaaaaaaa") break; await sleep(100); }
+}
+check("thumbnail send bar loads deck 2", hovOk && d2 === "aaaaaaaaaaa", `bar=${hovOk} deck2=${d2}`);
+check("send bar shows the result", !!searchPage && (await searchPage.locator("#ytvj-search-bridge .hov .msg").textContent().catch(() => "")).includes("D2"));
+// + POOL from the search window reaches the bridge (via the console).
+bridgeIn.length = 0;
+if (searchPage) {
+  await searchPage.hover("#thumb1");
+  await sleep(300);
+  await searchPage.click('#ytvj-search-bridge .hov button[data-pool]').catch(() => {});
+  await sleep(400);
+}
+check("+POOL in the search window adds to the pool", bridgeIn.some(m => m.type === "pool-add" && m.items && m.items[0].id === "ccccccccccc") && !!searchPage && (await searchPage.locator("#ytvj-search-bridge .hov .msg").textContent().catch(() => "")).includes("POOL"));
+// Watch page: the dock offers the current video -> deck 3.
+let d3 = null;
+if (searchPage) {
+  await searchPage.goto("https://www.youtube.com/watch?v=bbbbbbbbbbb");
+  await searchPage.waitForSelector('#ytvj-search-bridge .cur button[data-deck="2"]', { state: "visible", timeout: 8000 }).catch(() => {});
+  await searchPage.click('#ytvj-search-bridge .cur button[data-deck="2"]').catch(() => {});
+  for (let i = 0; i < 30; i++) { d3 = await page.evaluate(() => decks[2].id); if (d3 === "bbbbbbbbbbb") break; await sleep(100); }
+}
+check("watch page dock loads deck 3", d3 === "bbbbbbbbbbb", String(d3));
+// Speaker button unmutes this tab only, and back.
+let muteFlip = null;
+if (searchPage) {
+  await searchPage.click("#ytvj-search-bridge .mute").catch(() => {});
+  await sleep(400);
+  const a = (await searchWins())[0];
+  await searchPage.click("#ytvj-search-bridge .mute").catch(() => {});
+  await sleep(400);
+  const b = (await searchWins())[0];
+  muteFlip = a && b ? [a.muted, b.muted] : null;
+}
+check("speaker button toggles the search tab sound", !!muteFlip && muteFlip[0] === false && muteFlip[1] === true, JSON.stringify(muteFlip));
+// An ordinary YouTube tab gets nothing injected.
+{
+  const plain = await ctx.newPage();
+  await plain.goto("https://www.youtube.com/");
+  await sleep(1500);
+  check("ordinary YouTube tabs are untouched", await plain.evaluate(() => !document.querySelector("#ytvj-search-bridge")));
+  await plain.close();
+}
+// Drop a YouTube link on deck 4; other text is ignored.
+await page.bringToFront();
+const dropOn = (i, type, text) => page.evaluate(([i, type, text]) => {
+  const dt = new DataTransfer(); dt.setData(type, text);
+  const el = decks[i].el;
+  el.dispatchEvent(new DragEvent("dragover", { dataTransfer: dt, bubbles: true, cancelable: true }));
+  el.dispatchEvent(new DragEvent("drop", { dataTransfer: dt, bubbles: true, cancelable: true }));
+}, [i, type, text]);
+await dropOn(3, "text/uri-list", "https://www.youtube.com/watch?v=ccccccccccc&list=xyz");
+let d4 = null;
+for (let i = 0; i < 30; i++) { d4 = await page.evaluate(() => decks[3].id); if (d4 === "ccccccccccc") break; await sleep(100); }
+check("dropping a YouTube link loads the deck", d4 === "ccccccccccc", String(d4));
+await dropOn(3, "text/plain", "hello world");
+await sleep(300);
+check("dropping other text is ignored", await page.evaluate(() => decks[3].id === "ccccccccccc"));
+// The / key opens it again after it was closed.
+if (sws[0]) await sw.evaluate(id => chrome.windows.remove(id), sws[0].id).catch(() => {});
+await sleep(600);
+await page.bringToFront();
+await page.evaluate(() => document.activeElement && document.activeElement.blur());
+await page.keyboard.press("/");
+await sleep(1500);
+check("/ key opens the search window", (await searchWins()).length === 1);
+check("key help lists /", await page.evaluate(() => [...document.querySelectorAll("#keyHelp td:first-child")].some(td => td.textContent.trim() === "/")));
+for (const w of await searchWins()) await sw.evaluate(id => chrome.windows.remove(id), w.id).catch(() => {});
+await page.bringToFront();
+
+// Deck 3 loops too (the reported case): decks 2-4 were loaded above.
+await page.waitForFunction(() => decks[2].sync.id && decks[2].sync.duration > 0 && decks[2].player.domState, null, { timeout: 15000 }).catch(() => {});
+const er3 = await endRestart(2);
+check("deck 3 restarts at end (clock and player)", endOk(er3), JSON.stringify(er3));
 
 // Single-instance: opening a second console must close the first
 {
