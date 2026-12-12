@@ -139,7 +139,7 @@
     <p id="poolOffline" class="hint">LipSync ブリッジ（start-lipsync-bridge.bat）を起動すると使えます。</p>
     <div class="poolRow"><input id="poolUrl" type="text" placeholder="YouTube の再生リスト（または動画）の URL"><button id="poolAddBtn">追加</button></div>
     <div class="poolRow"><button id="detectBtn" title="マイクの音をプールと照合して、今の曲の候補を出す">自動検出 OFF</button><span id="poolProgress" class="micro"></span></div>
-    <div class="poolRow"><button id="poolAddPins" title="履歴のピン留めをプールに追加">ピン留めを追加</button><button id="poolRetry">失敗を再試行</button><button id="poolExport" title="プールの一覧（動画 ID）をファイルに保存">書き出し</button><button id="poolImport" title="書き出したファイルからプールに追加">読み込み</button><input id="poolFile" type="file" accept=".json,application/json" hidden></div>
+    <div class="poolRow"><button id="poolAddPins" title="履歴のピン留めをプールに追加">ピン留めを追加</button><button id="poolRetry">失敗を再試行</button><button id="poolExport" title="プールの一覧（動画 ID）をファイルに保存">書き出し</button><button id="poolImport" title="JSON ファイル（動画 ID の一覧）の曲をプールに追加">読み込み（追加）</button><button id="poolSync" title="プールを JSON ファイルと同じにする（ファイルに無い曲は外す。解析済みの曲はそのまま）">ファイルに合わせる</button><input id="poolFile" type="file" accept=".json,application/json" hidden></div>
     <div id="poolMsg" class="micro warnText"></div>
     <div id="poolList"></div>
   </aside>

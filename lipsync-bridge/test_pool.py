@@ -101,6 +101,12 @@ def scenario_pool_list():
     q = Pool(p.path)
     assert list(q.items) == ["aaaaaaaaaaa"] and q.items["aaaaaaaaaaa"]["title"] == "A"
     assert "aaaaaaaaaaa" in tools.POOL_KEEP
+    p.add([("bbbbbbbbbbb", "B"), ("ccccccccccc", "C")])
+    p.items["aaaaaaaaaaa"]["state"] = "ready"
+    gone = p.replace([("aaaaaaaaaaa", ""), ("ddddddddddd", "D")])
+    assert sorted(gone) == ["bbbbbbbbbbb", "ccccccccccc"], gone
+    assert list(p.items) == ["aaaaaaaaaaa", "ddddddddddd"] and p.items["aaaaaaaaaaa"]["state"] == "ready" and p.items["aaaaaaaaaaa"]["title"] == "A"
+    assert tools.POOL_KEEP == {"aaaaaaaaaaa", "ddddddddddd"}
     pl = tools.parse_playlist_json('{"entries":[{"id":"ccccccccccc","title":"C"},{"id":"bad"},{"id":"ddddddddddd","title":"D"}]}')
     one = tools.parse_playlist_json('{"id":"eeeeeeeeeee","title":"E"}')
     print(f"  pool persisted; playlist entries {pl}; single {one}")

@@ -760,6 +760,31 @@ await sleep(200);
 check("remove, retry and pinned history reach the bridge", bridgeIn.some(m => m.type === "pool-remove" && m.id === "bbbbbbbbbbb") && bridgeIn.some(m => m.type === "pool-retry") && bridgeIn.some(m => m.type === "pool-add" && m.items.some(x => x.id === d0id)));
 await page.evaluate(() => { if (history[0]) { history[0].pinned = false; saveHistory(); } });
 check("pool export lists the ids", await page.evaluate(() => { if (typeof poolExportJson !== "function") return false; const j = JSON.parse(poolExportJson()); return j.kind === "pool" && j.items.map(x => x.id).join() === "aaaaaaaaaaa,bbbbbbbbbbb,eeeeeeeeeee"; }));
+// The pool is managed as a JSON file of ids (user decision): lenient
+// reading of the usual shapes, duplicates dropped, junk skipped.
+const parsed = await page.evaluate(() => {
+  if (typeof parsePoolFile !== "function") return null;
+  const f = o => parsePoolFile(JSON.stringify(o)).map(x => x.id + (x.title ? ":" + x.title : "")).join(",");
+  return {
+    ids: f(["aaaaaaaaaaa", "bbbbbbbbbbb", "aaaaaaaaaaa", "short"]),
+    urls: f(["https://www.youtube.com/watch?v=ccccccccccc&t=3", "https://youtu.be/ddddddddddd"]),
+    objs: f({ items: [{ id: "eeeeeeeeeee", title: "E" }, { videoId: "fffffffffff", name: "F" }, { url: "https://www.youtube.com/shorts/ggggggggggg" }] }),
+    other: f({ pool: ["hhhhhhhhhhh"] }), any: f({ anything: [{ id: "iiiiiiiiiii" }] })
+  };
+});
+check("pool JSON: ids, URLs, objects and wrappers are read", !!parsed && parsed.ids === "aaaaaaaaaaa,bbbbbbbbbbb" && parsed.urls === "ccccccccccc,ddddddddddd"
+  && parsed.objs === "eeeeeeeeeee:E,fffffffffff:F,ggggggggggg" && parsed.other === "hhhhhhhhhhh" && parsed.any === "iiiiiiiiiii", JSON.stringify(parsed));
+bridgeIn.length = 0;
+const poolJson = { name: "poolfile.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(["aaaaaaaaaaa", "jjjjjjjjjjj"])) };
+if (await page.evaluate(() => !!document.querySelector("#poolSync"))) {
+  await page.evaluate(() => { poolFileMode = "set"; });
+  await page.setInputFiles("#poolFile", poolJson);
+  await sleep(300);
+  await page.evaluate(() => { poolFileMode = "add"; });
+  await page.setInputFiles("#poolFile", poolJson);
+  await sleep(300);
+}
+check("'match the file' sends pool-set, 'add' sends pool-add", bridgeIn.some(m => m.type === "pool-set" && m.items.map(x => x.id).join() === "aaaaaaaaaaa,jjjjjjjjjjj") && bridgeIn.some(m => m.type === "pool-add" && m.items.length === 2));
 bridgeSend({ type: "pool-error", code: "unavailable", msg: "x" });
 await sleep(150);
 check("playlist error shown", await page.evaluate(() => document.querySelector("#poolMsg")?.textContent.includes("取得できない")));

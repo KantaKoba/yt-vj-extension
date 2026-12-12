@@ -1034,14 +1034,45 @@ $("#poolExport").onclick = () => {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 };
-$("#poolImport").onclick = () => $("#poolFile").click();
+// The pool is managed as a JSON file of video ids. Read it leniently: an
+// array of ids or URLs, an array of objects ({id|videoId|url, title|name}),
+// or either wrapped in an object (items / pool / videos / ids / list).
+// Duplicates are dropped; anything without an 11-char id is skipped.
+function parsePoolFile(text) {
+  const data = JSON.parse(text);
+  let arr = Array.isArray(data) ? data : null;
+  if (!arr && data && typeof data === "object") {
+    for (const k of ["items", "pool", "videos", "ids", "list", "entries"]) if (Array.isArray(data[k])) { arr = data[k]; break; }
+    if (!arr) arr = Object.values(data).find(Array.isArray) || [];
+  }
+  const out = [], seen = new Set();
+  for (const x of arr || []) {
+    let id = null, title = "";
+    if (typeof x === "string") id = YT_ID.test(x.trim()) ? x.trim() : ytIdFromText(x.trim());
+    else if (x && typeof x === "object") {
+      const raw = String(x.id || x.videoId || x.video_id || x.url || x.link || "").trim();
+      id = YT_ID.test(raw) ? raw : ytIdFromText(raw);
+      title = String(x.title || x.name || x.song || "");
+    }
+    if (id && !seen.has(id)) { seen.add(id); out.push({ id, title }); }
+  }
+  return out;
+}
+let poolFileMode = "add";
+$("#poolImport").onclick = () => { poolFileMode = "add"; $("#poolFile").click(); };
+$("#poolSync").onclick = () => { poolFileMode = "set"; $("#poolFile").click(); };
 $("#poolFile").onchange = async e => {
   const f = e.target.files && e.target.files[0];
   if (!f) return;
   try {
-    const data = JSON.parse(await f.text());
-    poolAdd((data.items || []).filter(x => x && YT_ID.test(x.id)).map(x => ({ id: x.id, title: x.title || "" })));
-  } catch (err) { setTxt($("#poolMsg"), "読み込めないファイル"); }
+    const items = parsePoolFile(await f.text());
+    if (!items.length) setTxt($("#poolMsg"), "動画 ID が見つからないファイル");
+    else if (!lsWs) setTxt($("#poolMsg"), "ブリッジ未接続");
+    else {
+      lsSend({ type: poolFileMode === "set" ? "pool-set" : "pool-add", items });
+      setTxt($("#poolMsg"), "");
+    }
+  } catch (err) { setTxt($("#poolMsg"), "読み込めないファイル（JSON ではない）"); }
   e.target.value = "";
 };
 $("#lsDevice").addEventListener("change", e => lsSend({ type: "device", id: e.target.value === "" ? null : +e.target.value }));

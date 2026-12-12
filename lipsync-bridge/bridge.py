@@ -38,6 +38,7 @@ WebSocket ws://127.0.0.1:8765 (JSON, field `type`)
   pool (docs/pool-brief.md)
   console -> bridge
     pool-list | pool-add {items:[{id,title}]} | pool-add-playlist {url}
+    pool-set {items:[{id,title}]}   make the pool exactly this list
     pool-remove {id} | pool-retry | detect {on}
   bridge -> console
     pool {items:[{id,title,state,code}], done, total, ready}
@@ -440,6 +441,11 @@ class Bridge:
                 elif t == "pool-add":
                     pairs = [(x.get("id"), x.get("title", "")) for x in m.get("items", []) if isinstance(x, dict) and len(str(x.get("id", ""))) == 11]
                     asyncio.create_task(self.pool_add(pairs))
+                elif t == "pool-set":
+                    pairs = [(x.get("id"), x.get("title", "")) for x in m.get("items", []) if isinstance(x, dict) and len(str(x.get("id", ""))) == 11]
+                    for gone in self.pool.replace(pairs):
+                        self.ident.drop(gone)
+                    asyncio.create_task(self.send_pool())
                 elif t == "pool-add-playlist" and m.get("url"):
                     asyncio.create_task(self.pool_add_playlist(m["url"]))
                 elif t == "pool-remove" and m.get("id"):

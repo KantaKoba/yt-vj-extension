@@ -215,6 +215,25 @@ class Pool:
         self.save()
         return n
 
+    def replace(self, pairs):
+        """Make the pool exactly `pairs` (the user's JSON file is the
+        source of truth): others leave, new ones queue, kept ones keep
+        their state. Returns the ids that left."""
+        want = dict(pairs)
+        gone = [k for k in self.items if k not in want]
+        for k in gone:
+            del self.items[k]
+        for vid, title in pairs:
+            if vid in self.items:
+                if title:
+                    self.items[vid]["title"] = title
+            else:
+                self.items[vid] = {"title": title or "", "state": "pending", "code": None, "added": time.time()}
+        tools.POOL_KEEP.clear()
+        tools.POOL_KEEP.update(self.items)
+        self.save()
+        return gone
+
     def remove(self, vid):
         if self.items.pop(vid, None) is not None:
             tools.POOL_KEEP.discard(vid)
