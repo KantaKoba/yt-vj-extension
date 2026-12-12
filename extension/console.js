@@ -789,7 +789,11 @@ async function lsConnect() {
     else if (m.type === "level") lsShowLevel(m);
     else if (m.type === "devices") lsShowDevices(m);
     else if (m.type === "pool") poolShow(m);
-    else if (m.type === "pool-error") setTxt($("#poolMsg"), "再生リスト: " + (LS_REF_ERR[m.code] || m.msg || "取得失敗"));
+    else if (m.type === "pool-error") {
+      // Unclassified failures show yt-dlp's own words (for a report).
+      const known = m.code && m.code !== "other" && LS_REF_ERR[m.code];
+      setTxt($("#poolMsg"), "再生リスト: " + (known || ("取得失敗" + (m.msg ? `（${m.msg.split("\n").pop().slice(-160)}）` : ""))));
+    }
     else if (m.type === "detect") detectShow(m);
     else if (m.type === "bridge-info") lsBridgeShow(`接続中 v${m.version}${m.native ? "（自動起動）" : ""}`);
     else if (m.type === "detect-state") { detectOn = !!m.on; detectBtnShow(); if (!detectOn) detectShow({ id: null }); }
@@ -842,7 +846,7 @@ function lsTryNative() {
   });
 }
 setTimeout(() => { if (!lsWs || lsWs.readyState !== 1) lsTryNative(); }, 1500);
-const LS_REF_ERR = { age: "年齢制限で取得できない", unavailable: "動画を取得できない", ytdlp: "yt-dlp を更新して", runtime: "Deno（JS実行環境）が必要", rate: "YouTube の制限（自動で再試行）", other: "取得失敗" };
+const LS_REF_ERR = { mix: "YouTube の「ミックス」は使えない（普通の再生リストにしてね）", empty: "動画が見つからない（非公開の再生リストなど）", age: "年齢制限で取得できない", unavailable: "動画を取得できない", ytdlp: "yt-dlp を更新して", runtime: "Deno（JS実行環境）が必要", rate: "YouTube の制限（自動で再試行）", other: "取得失敗" };
 // Deck line: what the LIPSYNC deck is doing, in words.
 function lsShowState() {
   decks.forEach((d, i) => {
@@ -1058,6 +1062,15 @@ $("#poolAddBtn").onclick = () => {
   const url = $("#poolUrl").value.trim();
   if (!url) return;
   setTxt($("#poolMsg"), lsWs ? "" : "ブリッジ未接続");
+  // JSON pasted into the field (same forms as the pool file): add all.
+  if (/^[\[{]/.test(url)) {
+    let items = null;
+    try { items = parsePoolFile(url); } catch (e) { setTxt($("#poolMsg"), "JSON として読めない"); return; }
+    if (!items.length) setTxt($("#poolMsg"), "動画 ID が見つからない JSON");
+    else if (lsWs) { poolAdd(items); setTxt($("#poolMsg"), `${items.length}曲を追加`); }
+    $("#poolUrl").value = "";
+    return;
+  }
   if (/[?&]list=/.test(url) || /\/playlist/.test(url)) lsSend({ type: "pool-add-playlist", url });
   else { const id = ytIdFromText(url) || (YT_ID.test(url) ? url : null); if (id) poolAdd([{ id, title: "" }]); else setTxt($("#poolMsg"), "YouTube の URL を入れてね"); }
   $("#poolUrl").value = "";
@@ -1101,20 +1114,31 @@ function parsePoolFile(text) {
 let poolFileMode = "add";
 $("#poolImport").onclick = () => { poolFileMode = "add"; $("#poolFile").click(); };
 $("#poolSync").onclick = () => { poolFileMode = "set"; $("#poolFile").click(); };
-$("#poolFile").onchange = async e => {
-  const f = e.target.files && e.target.files[0];
-  if (!f) return;
+async function poolReadFile(f, mode) {
   try {
     const items = parsePoolFile(await f.text());
     if (!items.length) setTxt($("#poolMsg"), "動画 ID が見つからないファイル");
     else if (!lsWs) setTxt($("#poolMsg"), "ブリッジ未接続");
     else {
-      lsSend({ type: poolFileMode === "set" ? "pool-set" : "pool-add", items });
-      setTxt($("#poolMsg"), "");
+      lsSend({ type: mode === "set" ? "pool-set" : "pool-add", items });
+      setTxt($("#poolMsg"), mode === "set" ? "" : `${items.length}曲を追加`);
     }
   } catch (err) { setTxt($("#poolMsg"), "読み込めないファイル（JSON ではない）"); }
+}
+$("#poolFile").onchange = async e => {
+  const f = e.target.files && e.target.files[0];
+  if (!f) return;
+  await poolReadFile(f, poolFileMode);
   e.target.value = "";
 };
+// A JSON file dropped on the pool panel is added (never replaces).
+$("#poolDrawer").addEventListener("dragover", e => { if ([...(e.dataTransfer?.types || [])].includes("Files")) e.preventDefault(); });
+$("#poolDrawer").addEventListener("drop", e => {
+  const f = e.dataTransfer?.files?.[0];
+  if (!f) return;
+  e.preventDefault();
+  poolReadFile(f, "add");
+});
 $("#lsDevice").addEventListener("change", e => lsSend({ type: "device", id: e.target.value === "" ? null : +e.target.value }));
 setInterval(() => {
   if (!lsWs) return;

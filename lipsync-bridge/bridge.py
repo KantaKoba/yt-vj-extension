@@ -280,6 +280,7 @@ class Bridge:
         try:
             pairs = await asyncio.to_thread(tools.list_playlist, url)
         except tools.RefError as e:
+            print(f"[lipsync] playlist failed ({e.code}): {e}")
             await self.broadcast({"type": "pool-error", "code": e.code, "msg": str(e)[-200:]})
             return
         if not pairs:
@@ -631,12 +632,24 @@ async def main():
     ap.add_argument("--exit-when-idle", action="store_true",
                     help="quit after a minute without a console (used by update.bat)")
     ap.add_argument("--selftest", action="store_true")
+    ap.add_argument("--list-playlist", metavar="URL", help="print the videos of a playlist (to check fetching), then exit")
     ap.add_argument("--register", metavar="EXT_DIR",
                     help="let the extension installed in EXT_DIR start this bridge (update.bat), then exit")
     is_native = native.is_native_launch(sys.argv)
     args, _ = ap.parse_known_args()   # Chrome adds its own arguments
     if args.selftest:
         sys.exit(0 if selftest() else 1)
+    if args.list_playlist:
+        try:
+            pairs = tools.list_playlist(args.list_playlist)
+            print(f"[lipsync] {len(pairs)} videos")
+            for vid, title in pairs[:5]:
+                print(f"  {vid}  {title.encode('ascii', 'replace').decode()}")
+        except tools.RefError as e:
+            print(f"[lipsync] playlist failed ({e.code}): {str(e).encode('ascii', 'replace').decode()}")
+            pause_if_window()
+            sys.exit(1)
+        return
     if args.register:
         try:
             ids = native.register_path(os.path.abspath(args.register))

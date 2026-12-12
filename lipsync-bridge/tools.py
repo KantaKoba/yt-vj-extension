@@ -186,6 +186,8 @@ def classify_ytdlp_error(stderr):
         return "rate"
     if "confirm your age" in s or "age-restricted" in s or "inappropriate for some users" in s:
         return "age"
+    if "playlist does not exist" in s or "playlist is private" in s or "this playlist type is unviewable" in s:
+        return "unavailable"
     if "video unavailable" in s or "private video" in s or "has been removed" in s or "not available in your country" in s:
         return "unavailable"
     if "javascript runtime" in s or "js runtime" in s or "deno" in s or "jsc" in s:
@@ -202,7 +204,13 @@ POOL_KEEP = set()
 def list_playlist(url):
     """[(id, title)] of a YouTube playlist (or a single video URL), via
     yt-dlp's flat listing (no media is fetched). yt-dlp runs in-process:
-    the frozen (exe) build has no Python to start it with."""
+    the frozen (exe) build has no Python to start it with. A Mix
+    (list=RD...) is YouTube's endless auto playlist, not a curated one:
+    refused rather than adding hundreds of songs."""
+    import urllib.parse
+    lid = (urllib.parse.parse_qs(urllib.parse.urlparse(url).query).get("list") or [""])[0]
+    if lid.startswith("RD"):
+        raise RefError("mix", "a YouTube Mix (list=RD...) cannot be used as a pool")
     try:
         import yt_dlp
         with yt_dlp.YoutubeDL(_ydl_opts(extract_flat="in_playlist", skip_download=True)) as ydl:
