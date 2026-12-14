@@ -74,7 +74,7 @@ import native
 import shazam
 import tools
 
-BRIDGE_VERSION = "0.5.3"
+BRIDGE_VERSION = "0.5.4"
 
 SPAN_S = 14.0         # audio kept for feature extraction
 LIVE_S = 12.0         # features handed to the matcher

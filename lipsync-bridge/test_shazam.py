@@ -69,19 +69,26 @@ entries = [
     {"id": "ncop0000001", "title": "【OSHI NO KO】 Non-Credit Opening", "channel": "TVアニメ【推しの子】公式チャンネル", "duration": 90, "_kind": "nc", "_rank": 0},
     {"id": "officialmv1", "title": "YOASOBI「アイドル」 Official Music Video", "channel": "YOASOBI", "duration": 226},
     {"id": "officialmv1", "title": "duplicate", "channel": "x", "duration": 226},
+    {"id": "ncseason003", "title": '【OSHI NO KO】 Season 3 Non-Credit Opening | CHANMINA "TEST ME"', "channel": "TVアニメ【推しの子】公式チャンネル", "duration": 90, "_kind": "nc", "_rank": 1},
 ]
 r = shazam.rank(entries, match)
 ids = [c["id"] for c in r]
 check("official MV, live footage and the creditless OP rank first", ids[0] == "officialmv1" and set(ids[:4]) == {"officialmv1", "live0000001", "enlive00001", "ncop0000001"}, str(ids))
 check("creditless OP found without the song's name (from the creditless query)", "ncop0000001" in ids)
 check("English title matches (live at the GRAMMY Museum)", "enlive00001" in ids[:5], str(ids))
-check("covers, karaoke and another song with the same short name are out",
-      not {"cover000001", "karaoke0001", "other000001"} & set(ids), str(ids))
+check("covers, karaoke, another song with the same short name, another season's opening are out",
+      not {"cover000001", "karaoke0001", "other000001", "ncseason003"} & set(ids), str(ids))
 low = {"topic000001", "lyric000001", "audio000001", "remix000001"}
 check("Topic stills, audio-only, lyric uploads and remixes rank last", set(ids[-len(low):]) == low and len(ids) == len(set(ids)), str(ids))
 qs = [q for q, _ in shazam.queries(match)]
 check("queries: Japanese, English, live and creditless", any(q.startswith("Idol") for q in qs) and any(q.endswith("live") for q in qs)
       and any("ノンクレジット" in q for q in qs), str(qs))
+check("title pieces: bracketed and subtitle parts are searched with MV", shazam.parts("アイドル (From 推しの子)") == ["アイドル", "推しの子"]
+      and any(q == "アイドル MV" for q, _ in shazam.queries({"title": "アイドル (From 推しの子)", "artist": "YOASOBI", "genre": "Pop"}))
+      and shazam.parts("残酷な天使のテーゼ - TV size") == ["残酷な天使のテーゼ"], str(shazam.queries({"title": "アイドル (From 推しの子)", "artist": "YOASOBI", "genre": "Pop"})))
+check("a video named by the title's main part matches", "plainmv0001" in [c["id"] for c in shazam.rank(
+    [{"id": "plainmv0001", "title": "YOASOBI「アイドル」Official Music Video", "channel": "YOASOBI", "duration": 226}],
+    {"title": "アイドル (From 推しの子)", "artist": "YOASOBI", "genre": "Pop"})])
 check("2.5D franchise: a live-footage query is made", any("ライブ映像" in q for q, _ in shazam.queries({"title": "Dream Believers", "artist": "蓮ノ空女学院スクールアイドルクラブ", "genre": "Anime"})))
 
 

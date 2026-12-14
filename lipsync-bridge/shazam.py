@@ -53,7 +53,8 @@ RATE_W = 75.0       # measured: 1 every 20s was refused once in 6; 1 every 12s h
 RATE_COOLDOWN_S = 60.0
 RATE_COOLDOWN_MAX_S = 600.0
 STILL_MOTION = 12.0      # storyboard tile difference below this = still image
-CHECK_N = 8              # candidates checked for motion
+CHECK_N = 12             # candidates checked for motion
+LIMIT = 8                # candidates shown
 BACKOFF_MAX_S = 600.0
 SEARCH_N = 8             # results per search query
 
@@ -222,12 +223,34 @@ def is_anime(match):
     return "anime" in g or "アニメ" in g
 
 
+SPLIT = re.compile(r"\s*(?:[\(（\[【〔「『].*?[\)）\]】〕」』]|\s[-–—/／~〜]\s|\s(?:feat\.?|ft\.)\s.*$)\s*", re.I)
+
+
+def parts(title):
+    """Pieces of a title worth searching alone: the name without what is
+    in brackets or after a dash/slash ("アイドル (From 推しの子)" ->
+    "アイドル", "推しの子"), and the bracketed text itself."""
+    t = unicodedata.normalize("NFKC", title or "").strip()
+    out = []
+    main = SPLIT.sub(" ", t).strip()
+    for p in [main] + re.findall(r"[\(（\[【〔「『](.*?)[\)）\]】〕」』]", t) + re.split(r"\s[-–—/／~〜]\s", t):
+        p = re.sub(r"^(?:from|feat\.?|ft\.|tv ?size|ver\.?|version)\s*", "", p.strip(), flags=re.I).strip()
+        if len(norm(p)) >= 2 and norm(p) != norm(t) and p not in out:
+            out.append(p)
+    return out[:3]
+
+
 def titles(match):
-    """The song's names to look for: Japanese and English (when known)."""
+    """The song's names to look for: Japanese and English (when known),
+    and the main part of each (without brackets / subtitles)."""
     out = [match["title"]]
     en = match.get("title_en")
     if en and norm(en) != norm(match["title"]):
         out.append(en)
+    for t in list(out):
+        p = parts(t)
+        if p and len(norm(p[0])) >= 3 and p[0] not in out:
+            out.append(p[0])
     return out
 
 
@@ -244,7 +267,16 @@ def queries(match):
         q.append((f"{t} ノンクレジット", "nc"))
     if FRANCHISE.search(f"{t} {a}"):
         q.append((f"{t} {a} LIVE ライブ映像", ""))
-    return q
+    # pieces of the title: alone with "MV" (and the artist)
+    for p in parts(t) + (parts(en) if en else []):
+        q.append((f"{p} {a} MV", ""))
+        q.append((f"{p} MV", ""))
+    seen, out = set(), []
+    for x in q:
+        if x[0].lower() not in seen:
+            seen.add(x[0].lower())
+            out.append(x)
+    return out[:10]
 
 
 REMIX = re.compile(r"remix|リミックス|bootleg|mashup|マッシュアップ|nightcore|speed ?up|edit\b", re.I)
@@ -279,7 +311,10 @@ def score_entry(e, match):
             if len(song) > 6 or q or named_artist:
                 t_ok, quoted = True, quoted or q
     official_ch = bool(LABEL.search(ch)) or "official" in ch.lower() or "公式" in ch or by_artist
-    nc_ok = e.get("_kind") == "nc" and e.get("_rank", 9) < 3 and CREDITLESS.search(title) and official_ch
+    # a creditless video titled by the anime only; one that quotes a song
+    # name (another season's opening) is not it
+    nc_ok = (e.get("_kind") == "nc" and e.get("_rank", 9) < 3 and CREDITLESS.search(title) and official_ch
+             and not re.search(r"[「『\"“].+?[」』\"”]", title))
     if not (t_ok or nc_ok):
         return None
     s = 10.0
@@ -385,7 +420,7 @@ def cached_motion(fn):
     return wrapped
 
 
-async def find_videos(match, search=ytsearch, motion_fn=motion, limit=5):
+async def find_videos(match, search=ytsearch, motion_fn=motion, limit=LIMIT):
     qs = queries(match)
     results = await asyncio.gather(*[asyncio.to_thread(search, q) for q, _ in qs], return_exceptions=True)
     entries = []

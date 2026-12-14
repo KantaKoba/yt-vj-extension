@@ -42,16 +42,13 @@
   <span id="verBadge" title="拡張のバージョン"></span>
   <span id="lsDot" class="lsDot off" title="LipSyncブリッジ接続状態"></span>
   <div class="head-btns">
+    <div class="findGroup" role="group" aria-label="曲と映像をさがす"><span class="micro findLbl">FIND</span><button id="searchBtn" title="YouTube を別ウィンドウ（音なし）で開いて探す。動画のボタン D1〜D4 か、デッキへのドラッグで読み込む（キー /）">検索</button><button id="shazamBtn" title="今かかっている曲を調べて、MV の候補を出す（押してから音を聞く。プールの曲はすぐ答える）">SHAZAM</button><button id="historyBtn">履歴</button><button id="poolBtn" title="曲の特定に使う MV のプール（LipSync ブリッジが必要）">プール</button></div>
     <button id="openOutputBtn">出力ウィンドウを開く</button>
-    <button id="searchBtn" title="YouTube を別ウィンドウ（音なし）で開いて探す。動画のボタン D1〜D4 か、デッキへのドラッグで読み込む（キー /）">検索</button>
-    <button id="shazamBtn" title="今かかっている曲を調べて、MV の候補を出す（押してから音を聞く。プールの曲はすぐ答える）">SHAZAM</button>
     <button id="previewBtn" class="active">プレビュー ON</button>
     <button id="reloadOutBtn" class="hold" title="長押しで出力側の映像を読み込み直す">出力リロード</button>
     <button id="keyHelpBtn">キー一覧</button>
     <button id="blackoutBtn">BLACKOUT</button>
     <button id="labelBtn" class="active" title="プレビューにデッキ名を表示（出力には出ません）">ラベル</button>
-    <button id="historyBtn">履歴</button>
-    <button id="poolBtn" title="曲の特定に使う MV のプール（LipSync ブリッジが必要）">プール</button>
     <button id="reloadExtBtn" class="hold" title="長押しで拡張を再読み込みする（更新スクリプト実行後）">拡張を再読込</button>
     <details id="advMenu"><summary>詳細</summary>
       <div class="advPanel">
@@ -100,10 +97,6 @@
       <span class="micro">DETECT <b>▸</b></span><span class="detTitle"></span><span class="detPos micro"></span>
       <span class="detBtns"></span>
     </div>
-    <div id="shazamBar" class="detectBar" hidden>
-      <span class="micro">SHAZAM <b>▸</b></span><span class="shzTitle"></span>
-      <span class="shzBtns detBtns"></span>
-    </div>
     <div class="pvFoot"><span class="micro">+ PREVIEW <span id="pvRes">480×270</span> · CONSOLE COMPOSITE</span><span class="micro">BRIDGE <b id="pvFps">0</b> FPS / DECK +</span></div>
   </div>
   <!-- Mixer and SYSTEM share the right-hand column: side by side when
@@ -114,6 +107,13 @@
     <div id="mixerChannels"></div>
     <div class="micro mixFoot">+ BOTTOM ▼ D01 &nbsp;&nbsp; BYP = HATCH &nbsp;&nbsp; SOLO = ONLY</div>
   </div>
+  <!-- Shazam results (docs/shazam-study.md): docked here, beside the
+       preview, so the decks stay usable while it is open. -->
+  <section id="shazamPanel" hidden>
+    <div class="shzHead"><span class="micro">SHAZAM <b>▸</b> <span id="shzKind"></span></span><span id="shzSong"></span><button id="shzAgain" title="もう一度聞く">もう一度</button><button id="shzClose" title="閉じる">×</button></div>
+    <div id="shzStatus" class="micro"></div>
+    <div id="shzList"></div>
+  </section>
   <!-- System read-out (passive; written only when a value changes). -->
   <aside class="sysPanel">
     <div class="ghostNum" id="sysGhost" aria-hidden="true">174</div>
@@ -139,12 +139,6 @@
     <div id="decks"></div>
     <p class="hint">OBSには「出力ウィンドウ」を映してね（全画面ボタンで全画面にするとキャプチャしやすい）。音はこのコンソールのモニタープレイヤーから出るよ。音はデッキ選択と独立で、音量とミュートボタンで決まるよ。</p>
   </section>
-  <aside id="shazamDrawer" class="drawer">
-    <div class="hist-head"><span>SHAZAM（曲を調べて MV を選ぶ）</span><button id="shzAgain" title="もう一度聞く">もう一度</button><button id="shzClose">×</button></div>
-    <div id="shzSong"></div>
-    <div id="shzStatus" class="micro"></div>
-    <div id="shzList"></div>
-  </aside>
   <aside id="poolDrawer" class="drawer">
     <div class="hist-head"><span>プール（曲の特定用）</span><span id="poolCount" class="micro"></span><button id="poolClose">×</button></div>
     <p id="poolOffline" class="hint">LipSync ブリッジ（start-lipsync-bridge.bat）を起動すると使えます。</p>

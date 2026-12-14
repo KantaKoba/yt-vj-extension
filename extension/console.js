@@ -472,7 +472,7 @@ function renderHistory() {
   history.forEach(h => {
     const div = document.createElement("div"); div.className = "hist-item" + (h.pinned ? " pinned" : "");
     div.innerHTML = `<img class="thumb" loading="lazy" alt=""><div class="meta"><div class="t"></div><div class="u"></div>
-      <div>${[0,1,2,3].map(i=>`<button data-deck="${i}">D${i+1}へ</button>`).join(" ")} <button data-pin="1" title="ピン留めすると上に固定され、全削除でも消えない">${h.pinned ? "ピン解除" : "ピン"}</button> <button data-del="1">削除</button></div></div>`;
+      <div>${[0,1,2,3].map(i=>`<button data-deck="${i}">D${i+1}へ</button>`).join(" ")} <button data-pin="1" title="ピン留めすると上に固定され、全削除でも消えない">${h.pinned ? "ピン解除" : "ピン"}</button> <button data-pool="1" title="プール（曲の特定用）に追加">＋POOL</button> <button data-del="1">削除</button></div></div>`;
     div.querySelector(".thumb").src = "https://i.ytimg.com/vi/" + encodeURIComponent(h.id) + "/mqdefault.jpg";
     div.querySelector(".t").textContent = h.title;
     div.querySelector(".u").textContent = h.url;
@@ -483,6 +483,12 @@ function renderHistory() {
       decks[i].urlInput.value = h.url; decks[i].sourceBpm = h.sourceBpm || decks[i].sourceBpm; decks[i].srcInput.value = decks[i].sourceBpm;
       loadDeck(i, h.url);
     });
+    div.querySelector("[data-pool]").onclick = e => {
+      if (!lsWs) { e.target.textContent = "ブリッジ未接続"; return; }
+      poolAdd([{ id: h.id, title: h.title || "" }]);
+      e.target.textContent = "✓ POOL";
+      e.target.disabled = true;
+    };
     div.querySelector("[data-del]").onclick = () => { history = history.filter(x => x.id !== h.id); saveHistory(); };
     box.appendChild(div);
   });
@@ -1048,7 +1054,7 @@ function detectButtons() {
     b.textContent = has ? (lsTarget === i ? `D${i + 1} 追従中` : `D${i + 1} で追従`) : `→ D${i + 1}`;
     b.title = has ? "このデッキで LipSync を始める" : "このデッキに読み込んで、聞こえている位置から LipSync を始める";
     b.classList.toggle("live", has);
-    b.classList.toggle("onair", ytvjEffOpacity(mix, i) > 0.02);
+    b.classList.toggle("airdeck", ytvjEffOpacity(mix, i) > 0.02);   // not "onair": that class is the hidden ON AIR badge
     b.onclick = () => loadFromDetect(i);
     box.appendChild(b);
   });
@@ -1070,15 +1076,17 @@ async function loadFromDetect(i) {
   detectButtons();
 }
 // ---- Shazam (docs/shazam-study.md) ----
-// SHAZAM (next to 検索) listens from the press: the bridge asks Shazam
-// (or answers from the pool) and lists MV candidates with thumbnails;
-// the VJ picks the video and the deck (→ D1-D4). Nothing loads by
-// itself. A deck that loads from Shazam takes LipSync (like the pool's
-// → Dn); the deck that had it returns to the human rate. Decks on air
-// are marked so a cut on stage is a choice.
-let shazamReq = 0, shazamBusy = false, shazamAuto = true, shazamLast = null, shazamCur = null;
+// SHAZAM (in the FIND group) listens from the press: the bridge asks
+// Shazam (or answers from the pool) and lists MV candidates as cards
+// with thumbnails and → D1-D4, in a panel docked beside the preview (the
+// decks stay usable). Nothing loads by itself. A deck that loads from
+// Shazam takes LipSync (like the pool's → Dn); the deck that had it
+// returns to the human rate. On-air decks are marked so a cut on stage
+// is a choice. Automatic answers fill the same panel when it is idle.
+let shazamReq = 0, shazamBusy = false, shazamAuto = true, shazamCur = null;
+function shazamOpen(open) { $("#shazamPanel").hidden = !open; }
 function shazamAsk() {
-  $("#shazamDrawer").classList.add("open");
+  shazamOpen(true);
   if (!lsWs) { shzSay("ブリッジ未接続", true); return; }
   if (shazamBusy) return;
   shazamReq++;
@@ -1088,6 +1096,7 @@ function shazamAsk() {
   shazamCur = null;
   $("#shzList").innerHTML = "";
   setTxt($("#shzSong"), "");
+  setTxt($("#shzKind"), "");
   shzSay("聞き取り中…（音を流し続けてね）");
   lsSend({ type: "shazam", deck: null, req: shazamReq });
   clearTimeout(shazamAsk._t);
@@ -1106,7 +1115,13 @@ function shzSay(t, err) {
 const SHZ_ERR = { silent: "音が小さい", short: "音がまだ足りない", nomatch: "見つからない（Shazam に無い曲かも）", network: "Shazam に届かない（ネット）", noaudio: "マイクの音が届いていない（LIPSYNC入力を確認）" };
 function shazamShow(m) {
   m.at = Date.now();
-  if (m.auto) { shazamBarShow(m); return; }
+  if (m.auto) {
+    // automatic: shown when the panel is not busy with a press
+    if (shazamBusy || !m.found || !(m.candidates || []).length) return;
+    shazamOpen(true);
+    shazamList(m);
+    return;
+  }
   if (m.req !== shazamReq) return;
   clearTimeout(shazamAsk._t);
   shazamDone();
@@ -1118,24 +1133,27 @@ function shazamShow(m) {
   }
   shazamList(m);
 }
-// The answer and its candidates: thumbnail, title, channel, → D1-D4.
+// The answer and its candidates: cards with thumbnail, title, channel,
+// length and → D1-D4.
 function shazamList(m) {
   shazamCur = m;
   const name = (m.source === "pool" ? "プール: " : "") + (m.artist ? `${m.title} / ${m.artist}` : m.title);
+  setTxt($("#shzKind"), m.auto ? "自動" : "");
   setTxt($("#shzSong"), name + (m.title_en && m.title_en !== m.title ? `（${m.title_en}）` : ""));
+  $("#shzSong").title = $("#shzSong").textContent;
   shzSay(m.confirmed === false ? "未確認（Shazam が1回だけ答えた。カバー版のこともある）" : (m.candidates || []).length ? "読み込むデッキを選んでね" : "動画が見つからない", m.confirmed === false);
   const box = $("#shzList");
   box.innerHTML = "";
   (m.candidates || []).forEach(c => {
-    const row = document.createElement("div");
-    row.className = "shz-item";
-    row.dataset.id = c.id;
-    row.innerHTML = `<img class="thumb" loading="lazy" alt=""><div class="meta"><div class="t"></div><div class="ch micro"></div></div><div class="shzDecks"></div>`;
-    row.querySelector(".thumb").src = "https://i.ytimg.com/vi/" + encodeURIComponent(c.id) + "/mqdefault.jpg";
-    setTxt(row.querySelector(".t"), c.title);
-    row.querySelector(".t").title = c.title;
-    setTxt(row.querySelector(".ch"), (c.channel || "") + (c.duration ? ` · ${ytvjFmt(c.duration)}` : ""));
-    const btns = row.querySelector(".shzDecks");
+    const card = document.createElement("div");
+    card.className = "shz-item";
+    card.dataset.id = c.id;
+    card.innerHTML = `<img class="thumb" loading="lazy" alt=""><div class="t"></div><div class="ch micro"></div><div class="shzDecks"></div>`;
+    card.querySelector(".thumb").src = "https://i.ytimg.com/vi/" + encodeURIComponent(c.id) + "/mqdefault.jpg";
+    setTxt(card.querySelector(".t"), c.title);
+    card.querySelector(".t").title = c.title;
+    setTxt(card.querySelector(".ch"), (c.channel || "") + (c.duration ? ` · ${ytvjFmt(c.duration)}` : ""));
+    const btns = card.querySelector(".shzDecks");
     decks.forEach((d, i) => {
       const b = document.createElement("button");
       b.textContent = `D${i + 1}`;
@@ -1143,17 +1161,17 @@ function shazamList(m) {
       b.onclick = () => shazamLoad(i, c.id, m);
       btns.appendChild(b);
     });
-    box.appendChild(row);
+    box.appendChild(card);
   });
   shazamMarkDecks();
 }
 // Deck buttons: on-air decks marked, the deck holding the video marked.
 function shazamMarkDecks() {
-  document.querySelectorAll("#shzList .shz-item").forEach(row => {
-    row.querySelectorAll(".shzDecks button").forEach(b => {
+  document.querySelectorAll("#shzList .shz-item").forEach(card => {
+    card.querySelectorAll(".shzDecks button").forEach(b => {
       const i = +b.dataset.deck;
-      b.classList.toggle("onair", ytvjEffOpacity(mix, i) > 0.02);
-      b.classList.toggle("live", decks[i].id === row.dataset.id);
+      b.classList.toggle("airdeck", ytvjEffOpacity(mix, i) > 0.02);   // not "onair": that class is the hidden ON AIR badge
+      b.classList.toggle("live", decks[i].id === card.dataset.id);
       b.title = ytvjEffOpacity(mix, i) > 0.02 ? "放送中のデッキ（押すと切り替わる）" : "このデッキに読み込んで LipSync を始める";
     });
   });
@@ -1170,28 +1188,6 @@ async function shazamLoad(i, id, m) {
   await loading;
   shazamMarkDecks();
 }
-// Automatic answers: shown under the preview, loaded only on → Dn.
-function shazamBarShow(m) {
-  shazamLast = m.found && (m.candidates || []).length ? m : null;
-  const bar = $("#shazamBar");
-  if (!shazamLast) { bar.hidden = true; return; }
-  bar.hidden = false;
-  setTxt(bar.querySelector(".shzTitle"), `${m.title} / ${m.artist}`);
-  const box = bar.querySelector(".shzBtns");
-  box.innerHTML = "";
-  decks.forEach((d, i) => {
-    const b = document.createElement("button");
-    b.textContent = `→ D${i + 1}`;
-    b.title = `${m.candidates[0].title} をこのデッキに読み込んで LipSync を始める`;
-    b.classList.toggle("onair", ytvjEffOpacity(mix, i) > 0.02);
-    b.onclick = () => { shazamLoad(i, m.candidates[0].id, m); bar.hidden = true; };
-    box.appendChild(b);
-  });
-  // the panel lists them too (when it is not busy with a press)
-  if (!shazamBusy) shazamList(m);
-  clearTimeout(bar._t);
-  bar._t = setTimeout(() => { bar.hidden = true; }, 180000);
-}
 function shazamAutoBtnShow() {
   const b = $("#shazamAutoBtn");
   if (!b) return;
@@ -1201,7 +1197,7 @@ function shazamAutoBtnShow() {
 $("#shazamAutoBtn").onclick = () => lsSend({ type: "shazam-auto", on: !shazamAuto });
 $("#shazamBtn").onclick = shazamAsk;
 $("#shzAgain").onclick = shazamAsk;
-$("#shzClose").onclick = () => $("#shazamDrawer").classList.remove("open");
+$("#shzClose").onclick = () => shazamOpen(false);
 $("#poolBtn").onclick = () => { $("#poolDrawer").classList.toggle("open"); lsSend({ type: "pool-list" }); };
 $("#poolClose").onclick = () => $("#poolDrawer").classList.remove("open");
 $("#poolAddBtn").onclick = () => {
@@ -1292,7 +1288,7 @@ setInterval(() => {
   lsSetDot(lost ? "lost" : "on");
   lsShowState();
   if (lsDetect) detectButtons();
-  if ($("#shazamDrawer").classList.contains("open")) shazamMarkDecks();
+  if (!$("#shazamPanel").hidden) shazamMarkDecks();
 }, 1000);
 chrome.storage.local.get("lsCalibMs").then(s => {
   lsCalibMs = s.lsCalibMs || 0;

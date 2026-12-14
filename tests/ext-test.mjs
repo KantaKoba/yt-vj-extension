@@ -830,7 +830,7 @@ await tclick("#poolClose");
     await tclick("#shazamBtn");
     await sleep(150);
     const req = bridgeIn.find(m => m.type === "shazam");
-    okAsk = !!req && req.deck === null && await page.evaluate(() => document.querySelector("#shazamDrawer").classList.contains("open"));
+    okAsk = !!req && req.deck === null && await page.evaluate(() => document.querySelector("#shazamPanel")?.hidden === false);
     if (req) bridgeSend({ type: "shazam-progress", deck: null, req: req.req, sec: 7 });
     await sleep(150);
     const prog = await page.evaluate(() => document.querySelector("#shzStatus").textContent);
@@ -850,7 +850,7 @@ await tclick("#poolClose");
       okLoad = st.id === "shzcand0001" && st.ls === off && st.pos > 41 && st.pos < 47 && live;
       detail += `load ${JSON.stringify(st)} live=${live}; `;
     }
-    if (on >= 0) okAir = await page.evaluate(n => document.querySelectorAll("#shzList .shz-item")[0].querySelectorAll(".shzDecks button")[n].classList.contains("onair"), on);
+    if (on >= 0) okAir = await page.evaluate(n => document.querySelectorAll("#shzList .shz-item")[0].querySelectorAll(".shzDecks button")[n].classList.contains("airdeck") && document.querySelectorAll("#shzList .shz-item")[0].querySelectorAll(".shzDecks button")[n].offsetWidth > 0, on);
     bridgeIn.length = 0;
     await tclick("#shzAgain");
     await sleep(150);
@@ -860,11 +860,11 @@ await tclick("#poolClose");
     okUnconf = await page.evaluate(() => document.querySelector("#shzStatus").textContent.includes("未確認") && document.querySelectorAll("#shzList .shz-item").length === 1);
     bridgeSend({ type: "shazam", deck: null, auto: true, found: true, title: "Auto Song", artist: "A", pos: 5, rate: 1, candidates: [{ id: "shzcand0004", title: "A「Auto Song」", channel: "A" }] });
     await sleep(200);
-    const bar = await page.evaluate(() => ({ shown: !document.querySelector("#shazamBar").hidden, n: document.querySelectorAll("#shazamBar .shzBtns button").length }));
-    await page.evaluate(() => document.querySelectorAll("#shazamBar .shzBtns button")[2].click());
+    const bar = await page.evaluate(() => ({ shown: document.querySelector("#shazamPanel")?.hidden === false, kind: document.querySelector("#shzKind")?.textContent, n: document.querySelectorAll("#shzList .shz-item").length }));
+    await page.evaluate(() => document.querySelectorAll("#shzList .shz-item")[0]?.querySelectorAll(".shzDecks button")[2]?.click());
     let id2 = null;
     for (let k = 0; k < 30; k++) { id2 = await page.evaluate(() => decks[2].id); if (id2 === "shzcand0004") break; await sleep(100); }
-    okAuto = bar.shown && bar.n === 4 && id2 === "shzcand0004" && await page.evaluate(() => document.querySelector("#shazamBar").hidden);
+    okAuto = bar.shown && bar.kind === "自動" && bar.n === 1 && id2 === "shzcand0004";
     detail += `auto ${JSON.stringify(bar)} ${id2}; `;
     bridgeIn.length = 0;
     await tclick("#shzAgain");
@@ -895,13 +895,24 @@ await tclick("#poolClose");
     if (lsTarget !== k.ls) { if (lsTarget >= 0) lsRestoreBase(decks[lsTarget]); lsSetTarget(k.ls); }
   }, keep);
   await sleep(800);
+  // The panel is docked beside the preview: it does not cover the decks.
+  const cover = await page.evaluate(() => { if (typeof shazamOpen !== "function" || !document.querySelector("#shazamPanel")) return false; shazamOpen(true); const p = document.querySelector("#shazamPanel").getBoundingClientRect(); const d4 = decks[3].el.getBoundingClientRect(); const r = p.bottom <= d4.top || p.top >= d4.bottom || p.right <= d4.left || p.left >= d4.right; shazamOpen(false); return r; });
+  check("Shazam: the panel does not cover the decks", cover);
+  // FIND group: search, Shazam, history, pool together
+  check("FIND group holds 検索 / SHAZAM / 履歴 / プール", await page.evaluate(() => [...document.querySelectorAll(".findGroup button")].map(b => b.id).join() === "searchBtn,shazamBtn,historyBtn,poolBtn"));
+  // History → pool
+  bridgeIn.length = 0;
+  await page.evaluate(() => { renderHistory(); const b = document.querySelector("#historyList [data-pool]"); if (b) b.click(); }).catch(() => {});
+  await sleep(150);
+  const histId = await page.evaluate(() => history[0] && history[0].id);
+  check("history: ＋POOL adds the video to the pool", !!histId && bridgeIn.some(m => m.type === "pool-add" && m.items[0].id === histId), histId);
   check("Shazam: one button next to 検索 opens the panel and asks the bridge; per-deck rows gone",
     okAsk && await page.evaluate(() => !document.querySelector('[data-act="shazam"]') && document.querySelector("#shazamBtn").previousElementSibling?.id === "searchBtn"), detail);
   check("Shazam: progress, then candidates with thumbnails and D1-D4; nothing loads by itself", okList);
   check("Shazam: a picked deck loads the MV at the heard position and takes LipSync", okLoad);
   check("Shazam: on-air decks are marked in the candidate list", okAir || on < 0);
   check("Shazam: an unconfirmed answer is listed and labelled", okUnconf);
-  check("Shazam: automatic answer waits under the preview, → Dn loads it", okAuto);
+  check("Shazam: an automatic answer fills the idle panel; D3 loads it", okAuto);
   check("Shazam: no match is said; auto toggle reaches the bridge", okMiss);
   check("Shazam: its rate limit says how long to wait", okRate);
 }
