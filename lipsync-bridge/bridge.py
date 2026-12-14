@@ -50,6 +50,8 @@ WebSocket ws://127.0.0.1:8765 (JSON, field `type`)
     shazam {deck|null, req}       name the song heard from now on
     shazam-auto {on}              ask Shazam by itself when the pool
                                   does not know the song
+    shazam-pick {song_title, song_artist, id, title, deck, source}
+                                  a candidate was loaded (shazam-picks.csv)
   bridge -> console
     shazam-progress {deck, req, sec}   listening (seconds of fresh audio)
     shazam {deck|null, req, auto, found, confirmed, source, title,
@@ -83,7 +85,7 @@ import shazam
 import tempo
 import tools
 
-BRIDGE_VERSION = "0.6.1"
+BRIDGE_VERSION = "0.6.2"
 
 SPAN_S = 14.0         # audio kept for feature extraction
 LIVE_S = 12.0         # features handed to the matcher
@@ -468,7 +470,7 @@ class Bridge:
                 en, cands, err = await final
             except Exception:
                 return
-            res.update(candidates=[dict(c) for c in cands], more=False, title_en=en or res.get("title_en"))
+            res.update(candidates=self.shazam.with_picks(res, cands), more=False, title_en=en or res.get("title_en"))
             upd = self._shazam_msg(res, deck, req, auto)
             upd["update"] = True
             print(f"[lipsync] shazam: {len(cands)} videos with the anime's name")
@@ -697,6 +699,10 @@ class Bridge:
                     await self.broadcast({"type": "detect-state", "on": self.detect_on})
                 elif t == "shazam":
                     asyncio.create_task(self.shazam_request(m.get("deck"), m.get("req")))
+                elif t == "shazam-pick" and m.get("id"):
+                    # the VJ loaded a candidate: kept for good (shazam-picks.csv)
+                    self.shazam.library.pick(str(m.get("song_title") or ""), str(m.get("song_artist") or ""), str(m["id"]),
+                                             str(m.get("title") or ""), m.get("deck"), str(m.get("source") or "shazam"))
                 elif t == "shazam-auto":
                     self.shazam_auto = bool(m.get("on"))
                     tools.save_settings(shazam_auto=self.shazam_auto)

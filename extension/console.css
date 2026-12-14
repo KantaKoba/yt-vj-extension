@@ -337,3 +337,5 @@ input.auto{border-style:dashed}
 /* phone link (docs/phone-link.md) */
 #phoneUrl{white-space:pre-wrap;word-break:break-all;user-select:all;margin:4px 0 0;color:var(--accent);font-size:11px}
 #phoneUrl[hidden]{display:none}
+.shz-item.picked{border-color:var(--accent)}
+.shz-item.picked .ch{color:var(--accent)}

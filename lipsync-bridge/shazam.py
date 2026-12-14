@@ -30,6 +30,8 @@ import wave
 
 import numpy as np
 
+from library import song_key
+
 SR = 16000
 SAMPLE_S = 10.0          # audio sent per automatic request
 MIN_SAMPLE_S = 4.0
@@ -37,7 +39,6 @@ LISTEN_AT_S = (4.0, 7.0, 10.0, 13.0)   # a press: query at these seconds of fres
 LISTEN_MAX_S = 12.0      # longest sample sent
 PREROLL_S = 8.0          # a press also asks about the audio just before it
 CACHE_S = 1800.0         # search results / storyboard checks kept this long (memory)
-DISK_CACHE_S = 7 * 86400.0   # a song's videos remembered on disk (played again at the next event)
 AGREE_OFFSET_S = 1.5
 AUTO_GAP_S = 90.0
 AUTO_CONFIRM_S = 6.0     # automatic: a second look this long after a match
@@ -502,11 +503,19 @@ async def _moving(ranked, motion_fn, limit):
     return out[:limit]
 
 
-async def find_videos(match, search=ytsearch, motion_fn=motion, limit=LIMIT, on_partial=None):
+async def find_videos(match, search=ytsearch, motion_fn=motion, limit=LIMIT, on_partial=None, known_anime=None):
     """Two waves: the song's own queries, then - when the results show the
     song belongs to an anime - queries by the anime's name (openings and
-    endings are often only found that way). on_partial(candidates) gets
-    the first wave's list as soon as it is ready."""
+    endings are often only found that way). on_partial(candidates, more)
+    gets the first wave's list as soon as it is ready. known_anime (from
+    anime-songs.csv): its queries go into the first wave, no second wave."""
+    if known_anime:
+        match["anime"] = list(known_anime)
+        entries = await _search_all(queries(match) + anime_queries(known_anime, match), search)
+        out = await _moving(rank(entries, dict(match, genre=match.get("genre") or "Anime")), motion_fn, limit)
+        if on_partial:
+            on_partial(out, False)
+        return out
     entries = await _search_all(queries(match), search)
     first = await _moving(rank(entries, match), motion_fn, limit)
     names = anime_titles(entries, match)
@@ -556,6 +565,8 @@ class ShazamService:
         self.backoff = AUTO_GAP_S
         self.videos = {}           # track key -> (Task of (title_en, candidates), time)
         self.budget = budget or Budget(clock=clock)
+        from library import Library
+        self.library = Library(save_dir)
         self.english_cache = {}    # track key -> (title_en, artist_en)
         self.last_press = -1e9
 
@@ -605,51 +616,28 @@ class ShazamService:
 
     async def _find(self, m, part):
         en, en_a = await self._english(m["key"])
+        mm = dict(m, title_en=en, artist_en=en_a)
+        known = self.library.anime_for(titles(mm), m["artist"])
         try:
-            cands = await find_videos(dict(m, title_en=en, artist_en=en_a), self.search, self.motion_fn, on_partial=part)
-            return en, cands, None
+            cands = await find_videos(mm, self.search, self.motion_fn, on_partial=part, known_anime=known)
         except Exception as e:
             return en, [], f"{type(e).__name__}: {e}"[-200:]
-
-    def _disk(self):
-        if getattr(self, "_disk_data", None) is None:
-            self._disk_data = {}
-            if self.save_dir:
-                try:
-                    import os
-                    with open(os.path.join(self.save_dir, "shazam-videos.json"), encoding="utf-8") as f:
-                        self._disk_data = json.load(f)
-                except (OSError, ValueError):
-                    pass
-        return self._disk_data
-
-    def _disk_put(self, key, en, cands):
-        if not (self.save_dir and cands):
-            return
-        d = self._disk()
-        now = time.time()
-        d[key] = {"t": now, "en": en, "cands": cands}
-        for k in [k for k, v in d.items() if now - v.get("t", 0) > DISK_CACHE_S]:
-            del d[k]
-        try:
-            import os
-            tmp = os.path.join(self.save_dir, "shazam-videos.json.tmp")
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(d, f, ensure_ascii=False)
-            os.replace(tmp, os.path.join(self.save_dir, "shazam-videos.json"))
-        except OSError:
-            pass
+        m["anime"] = mm.get("anime") or []
+        if not known and m["anime"]:
+            self.library.learn_anime(m["title"], m["artist"], m["anime"])
+        return en, cands, None
 
     def _videos(self, m):
         """The search for this song: started once, shared, kept CACHE_S in
-        memory and DISK_CACHE_S on disk (the same songs come back at the
-        next event: their videos are there at once).
+        memory and for good in shazam-library.json (the same songs come
+        back at the next event: their videos are there at once).
         Returns (final task, first-wave future)."""
-        disk = self._disk().get(m["key"])
-        if disk and time.time() - disk.get("t", 0) < DISK_CACHE_S and m["key"] not in self.videos:
+        from library import song_key
+        lib = self.library.get_videos(song_key(m["title"], m["artist"]))
+        if lib and lib.get("cands") and m["key"] not in self.videos:
             loop = asyncio.get_running_loop()
             task, first = loop.create_future(), loop.create_future()
-            task.set_result((disk.get("en", ""), disk["cands"], None))
+            task.set_result((lib.get("title_en", ""), lib["cands"], None))
             first.set_result(None)
             self.videos[m["key"]] = (task, self.clock(), first)
             return task, first
@@ -668,10 +656,25 @@ class ShazamService:
             if not t.cancelled() and t.exception() is None:
                 en, cands, err = t.result()
                 if not err:
-                    self._disk_put(m["key"], en, cands)
+                    self.library.put_videos(song_key(m["title"], m["artist"]), m["title"], m["artist"], en,
+                                            m.get("anime"), cands)
         task.add_done_callback(keep)
         self.videos[m["key"]] = (task, self.clock(), first)
         return task, first
+
+    def with_picks(self, m, cands):
+        """Videos the VJ picked for this song before come first, marked."""
+        picked = self.library.picked(m["title"], m["artist"])
+        out = []
+        for c in cands:
+            c = dict(c)
+            n = picked.get(c["id"], 0)
+            if n:
+                c["picked"] = n
+                c["score"] = c.get("score", 0) + 20 + n
+            out.append(c)
+        out.sort(key=lambda c: -c.get("score", 0))
+        return out
 
     async def candidates(self, m):
         """As soon as the first wave is ready: (title_en, candidates, error,
@@ -681,10 +684,10 @@ class ShazamService:
         got = await first
         if got is None or task.done():
             en, cands, err = await task
-            return en, [dict(c) for c in cands], err, None
+            return en, self.with_picks(m, cands), err, None
         cands, more = got
         en = self.english_cache.get(m["key"], ("", ""))[0]
-        return en, [dict(c) for c in cands], None, (task if more else None)
+        return en, self.with_picks(m, cands), None, (task if more else None)
 
     async def _answer(self, m, t0, confirmed):
         rate = 1.0 + m["timeskew"] if abs(m["timeskew"]) < 0.12 else 1.0

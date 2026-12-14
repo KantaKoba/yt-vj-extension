@@ -53,6 +53,7 @@ jobs:
           python -B test_shazam.py
           python -B test_tempo.py
           python -B test_phone.py
+          python -B test_library.py
 
       - name: Build
         run: |

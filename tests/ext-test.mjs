@@ -826,7 +826,7 @@ await tclick("#poolClose");
   const keep = await page.evaluate(() => ({ ids: decks.map(d => d.id), ls: lsTarget }));
   const air = await page.evaluate(() => decks.map((d, i) => typeof ytvjEffOpacity === "function" && ytvjEffOpacity(mix, i) > 0.02));
   const off = air.indexOf(false), on = air.indexOf(true);
-  let okAsk = false, okList = false, okLoad = false, okAir = false, okUnconf = false, okAuto = false, okMiss = false, okRate = false, okMore = false, detail = "";
+  let okAsk = false, okList = false, okLoad = false, okAir = false, okUnconf = false, okAuto = false, okMiss = false, okRate = false, okMore = false, okPick = false, okStar = false, detail = "";
   if (hasShz) {
     bridgeIn.length = 0;
     const idsBefore = await page.evaluate(() => decks.map(d => d.id));
@@ -851,6 +851,7 @@ await tclick("#poolClose");
       await sleep(1100);
       const live = await page.evaluate(n => document.querySelectorAll("#shzList .shz-item")[0].querySelectorAll(".shzDecks button")[n].classList.contains("live"), off);
       okLoad = st.id === "shzcand0001" && st.ls === off && st.pos > 41 && st.pos < 47 && live;
+      okPick = bridgeIn.some(m => m.type === "shazam-pick" && m.id === "shzcand0001" && m.song_title === "Song S" && m.song_artist === "Band" && m.deck === off && m.source === "shazam");
       detail += `load ${JSON.stringify(st)} live=${live}; `;
     }
     if (on >= 0) okAir = await page.evaluate(n => document.querySelectorAll("#shzList .shz-item")[0].querySelectorAll(".shzDecks button")[n].classList.contains("airdeck") && document.querySelectorAll("#shzList .shz-item")[0].querySelectorAll(".shzDecks button")[n].offsetWidth > 0, on);
@@ -861,6 +862,9 @@ await tclick("#poolClose");
     if (r2) bridgeSend({ type: "shazam", deck: null, req: r2.req, found: true, confirmed: false, title: "Maybe", artist: "X", pos: 3, rate: 1, candidates: [{ id: "shzcand0005", title: "X「Maybe」", channel: "X" }] });
     await sleep(250);
     okUnconf = await page.evaluate(() => document.querySelector("#shzStatus").textContent.includes("未確認") && document.querySelectorAll("#shzList .shz-item").length === 1);
+    // a video picked before (the bridge marks it): ★ on its card
+    await page.evaluate(() => shazamList({ title: "P", artist: "Q", confirmed: true, candidates: [{ id: "shzcand0008", title: "x", channel: "c", picked: 2 }, { id: "shzcand0009", title: "y", channel: "c" }] }));
+    okStar = await page.evaluate(() => { const c = document.querySelectorAll("#shzList .shz-item"); return c[0].classList.contains("picked") && c[0].textContent.includes("★") && !c[1].classList.contains("picked"); });
     // first list at once ("more" follows), then the longer list (update)
     bridgeIn.length = 0;
     await tclick("#shzAgain");
@@ -933,6 +937,8 @@ await tclick("#poolClose");
   check("Shazam: no match is said; auto toggle reaches the bridge", okMiss);
   check("Shazam: its rate limit says how long to wait", okRate);
   check("Shazam: the first videos at once, the longer list (anime's name) replaces them", okMore);
+  check("Shazam: a loaded candidate is reported (kept in shazam-picks.csv)", okPick);
+  check("Shazam: videos picked before are marked ★", okStar);
 }
 
 // DJ BPM (TARGET BPM removed): the bridge measures each MV's BPM and first

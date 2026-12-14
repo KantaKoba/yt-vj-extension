@@ -1215,7 +1215,8 @@ function shazamList(m) {
     card.querySelector(".thumb").src = "https://i.ytimg.com/vi/" + encodeURIComponent(c.id) + "/mqdefault.jpg";
     setTxt(card.querySelector(".t"), c.title);
     card.querySelector(".t").title = c.title;
-    setTxt(card.querySelector(".ch"), (c.channel || "") + (c.duration ? ` · ${ytvjFmt(c.duration)}` : ""));
+    setTxt(card.querySelector(".ch"), (c.picked ? "★ 前に選んだ · " : "") + (c.channel || "") + (c.duration ? ` · ${ytvjFmt(c.duration)}` : ""));
+    card.classList.toggle("picked", !!c.picked);
     const btns = card.querySelector(".shzDecks");
     decks.forEach((d, i) => {
       const b = document.createElement("button");
@@ -1248,6 +1249,12 @@ async function shazamLoad(i, id, m) {
   d.urlInput.value = "https://www.youtube.com/watch?v=" + id;
   const loading = loadDeck(i, d.urlInput.value, start);
   if (lsTarget !== i) { if (lsTarget >= 0) lsRestoreBase(decks[lsTarget]); lsSetTarget(i); }
+  // what was picked for which song is kept for good (shazam-picks.csv);
+  // it comes first the next time the song is found
+  const c = (m.candidates || []).find(x => x.id === id);
+  lsSend({ type: "shazam-pick", song_title: m.title, song_artist: m.artist || "", id, title: c ? c.title : "", deck: i,
+    source: m.source === "phone" ? "phone" : m.source === "pool" ? "pool" : m.auto ? "auto" : "shazam" });
+  if (c) c.picked = (c.picked || 0) + 1;
   await loading;
   shazamMarkDecks();
 }
