@@ -49,7 +49,7 @@ AUTO_AFTER_PRESS_S = 120.0   # automatic looks pause after a press
 # minute apart stayed refused), so each refusal in a row doubles the
 # silence, up to RATE_COOLDOWN_MAX_S; a success resets it.
 RATE_N = 3
-RATE_W = 60.0
+RATE_W = 75.0       # measured: 1 every 20s was refused once in 6; 1 every 12s half the time
 RATE_COOLDOWN_S = 60.0
 RATE_COOLDOWN_MAX_S = 600.0
 STILL_MOTION = 12.0      # storyboard tile difference below this = still image

@@ -1111,7 +1111,7 @@ function shazamShow(m) {
   clearTimeout(shazamAsk._t);
   shazamDone();
   if (!m.found) {
-    const t = m.error === "rate" ? `Shazam の回数制限（1分に3回まで）: あと${Math.max(1, m.retry || 0)}秒で使える` : SHZ_ERR[m.error] || "失敗";
+    const t = m.error === "rate" ? `Shazam の回数制限（約1分に3回まで）: あと${Math.max(1, m.retry || 0)}秒で使える` : SHZ_ERR[m.error] || "失敗";
     shzSay("Shazam: " + t, true);
     $("#shzStatus").title = m.msg || "";
     return;
