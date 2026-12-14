@@ -860,7 +860,7 @@ async function lsConnect() {
       setTxt($("#poolMsg"), "再生リスト: " + (known || ("取得失敗" + (m.msg ? `（${m.msg.split("\n").pop().slice(-160)}）` : ""))));
     }
     else if (m.type === "detect") detectShow(m);
-    else if (m.type === "bridge-info") lsBridgeShow(`接続中 v${m.version}${m.native ? "（自動起動）" : ""}`);
+    else if (m.type === "bridge-info") lsBridgeVer = m.version, lsBridgeShow(`接続中 v${m.version}${m.native ? "（自動起動）" : ""}`);
     else if (m.type === "shazam") shazamShow(m);
     else if (m.type === "shazam-progress") { if (m.req === shazamReq && shazamBusy) shzSay(`聞き取り中… ${m.sec}秒`); }
     else if (m.type === "shazam-state") { shazamAuto = !!m.on; shazamAutoBtnShow(); }
@@ -1246,8 +1246,9 @@ async function shazamLoad(i, id, m) {
   shazamMarkDecks();
 }
 // Phone link (docs/phone-link.md): the phone's Shazam app sends songs.
-let phoneOn = false;
+let phoneOn = false, lsBridgeVer = "";
 function phoneShow(m) {
+  phoneAsked = 0;
   phoneOn = !!m.on;
   const b = $("#phoneBtn");
   b.textContent = phoneOn ? "スマホ連携 ON" : "スマホ連携 OFF";
@@ -1257,7 +1258,18 @@ function phoneShow(m) {
   u.hidden = !phoneOn;
   setTxt($("#phoneErr"), m.error ? "受け付けられない: " + m.error : "");
 }
-$("#phoneBtn").onclick = () => { if (lsWs) lsSend({ type: "phone", on: !phoneOn }); };
+// The button always says what happened: not connected, or no answer
+// (a bridge older than 0.6.0 does not know the phone link).
+let phoneAsked = 0;
+$("#phoneBtn").onclick = () => {
+  if (!lsWs || lsWs.readyState !== 1) { setTxt($("#phoneErr"), "ブリッジ未接続（LIPSYNC補助を確認）"); return; }
+  setTxt($("#phoneErr"), phoneOn ? "OFF にしています…" : "ON にしています…");
+  lsSend({ type: "phone", on: !phoneOn });
+  const asked = phoneAsked = Date.now();
+  setTimeout(() => {
+    if (phoneAsked === asked) setTxt($("#phoneErr"), `ブリッジから返事がない（v0.6.0 以上が必要。今は v${lsBridgeVer || "?"}。update.bat を実行）`);
+  }, 3000);
+};
 function shazamAutoBtnShow() {
   const b = $("#shazamAutoBtn");
   if (!b) return;

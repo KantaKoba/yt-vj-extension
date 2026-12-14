@@ -966,12 +966,15 @@ await tclick("#poolClose");
 // the phone; a song from the phone opens the SHAZAM panel ("スマホ").
 {
   const has = await page.evaluate(() => !!document.querySelector("#phoneBtn"));
-  let ok1 = false, ok2 = false, info = null;
+  let ok1 = false, ok2 = false, info = null, noReply = "";
   if (has) {
     bridgeIn.length = 0;
     await page.evaluate(() => document.querySelector("#phoneBtn").click());
     await sleep(150);
     const asked = bridgeIn.some(m => m.type === "phone" && m.on === true);
+    // a bridge that does not answer (older than 0.6.0): the button says so
+    await sleep(3300);
+    noReply = await page.evaluate(() => document.querySelector("#phoneErr").textContent);
     bridgeSend({ type: "phone-info", on: true, urls: ["http://192.168.1.20:28780/phone?k=abc123"], key: "abc123", port: 28780 });
     await sleep(150);
     info = await page.evaluate(() => ({ btn: document.querySelector("#phoneBtn").textContent, url: document.querySelector("#phoneUrl").textContent, shown: !document.querySelector("#phoneUrl").hidden }));
@@ -987,6 +990,7 @@ await tclick("#poolClose");
   }
   check("phone link: the switch asks the bridge and shows the URL for the phone", ok1, JSON.stringify(info));
   check("phone link: a song from the phone opens the panel (スマホ)", ok2);
+  check("phone link: no answer from the bridge is said (update needed)", noReply.includes("返事がない") && noReply.includes("0.6.0"), noReply);
 }
 
 // A detected song: candidate bar; "→ D2" loads it at the heard position
