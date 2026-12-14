@@ -35,6 +35,8 @@ TAIL_S = 1.0
 JUMP_CHECK_S = 1.0
 JUMP_WIN_S = 2.0
 LOST_MISSES = 12
+HINT_SPAN_S = 20.0   # Shazam's position vs the MV: intro differences
+HINT_TTL_S = 20.0    # a hint that finds nothing is dropped after this
 
 
 def _fast_len(n):
@@ -102,6 +104,7 @@ class Matcher:
         self.jump_pending = None  # jump candidate while tracking
         self.last_jump_check = -1e9
         self._last_t = None
+        self.hint_ = None         # {"pos", "rate", "t", "until"} from Shazam
 
     # ---------- coarse search ----------
     def _coarse_window(self, live, seconds):
@@ -109,12 +112,18 @@ class Matcher:
         w = live[-n:] if len(live) >= n else live[len(live) % 4:]
         return coarse(w)
 
-    def _scan(self, live_c, rates):
-        """Best (score, end_pos, rate) and margin over positions >1s away."""
+    def _scan(self, live_c, rates, window=None):
+        """Best (score, end_pos, rate) and margin over positions >1s away.
+        window=(lo, hi): only end positions (MV seconds) inside it count."""
         per = []
         for r in rates:
             lr = znorm(_resample(live_c, float(r)))
             s = _corr(self.ref_c_fft, self.nc, lr, self.Tc)
+            if len(s) and window is not None:
+                L = len(lr)
+                k = np.arange(len(s))
+                end = ((k + L - 1) * 4 + 1.5) / FPS + CENTER_S + 1.5 / FPS * r
+                s = np.where((end >= window[0]) & (end <= window[1]), s, -1.0)
             if len(s):
                 per.append((float(r), s, len(lr)))
         if not per:
@@ -142,7 +151,19 @@ class Matcher:
         live_c = self._coarse_window(live, win)
         if len(live_c) < 3 * CFPS:
             return None
-        res = self._scan(live_c, RATES)
+        h = self.hint_
+        if h and h["until"] is None:
+            h["until"] = now + HINT_TTL_S   # counted from the first search
+        if h and now > h["until"]:
+            h = self.hint_ = None
+        if h:
+            # Shazam said where we are (in the original recording): look
+            # only around there, at rates near the one it heard.
+            c = h["pos"] + h["rate"] * (now - h["t"])
+            rates = [r for r in RATES if abs(r - h["rate"]) <= 0.03] or RATES
+            res = self._scan(live_c, rates, (c - HINT_SPAN_S, c + HINT_SPAN_S))
+        else:
+            res = self._scan(live_c, RATES)
         if res is None:
             return None
         score, pos, rate, margin = res[:4]
@@ -164,6 +185,7 @@ class Matcher:
             return None
         # Confirmed: lock.
         self.pending = None
+        self.hint_ = None
         self.state = "track"
         self.pos, self.rate = p["pos"], p["rate"]
         self.lock_score, self.tail_lock = score, None
@@ -299,6 +321,13 @@ class Matcher:
         self.lost_at = None
         self.last_jump_check = t
         self._last_t = t
+
+    def hint(self, pos, rate, t):
+        """Search near pos (original-recording seconds at time t, playing at
+        rate) first; forgotten after a lock or HINT_TTL_S without one."""
+        self.hint_ = {"pos": float(pos), "rate": float(rate), "t": float(t), "until": None}
+        if self.state == "search":
+            self.rate = float(rate)
 
     def relock(self, now=None):
         """Forget the lock (manual operation on the deck): search again."""

@@ -302,3 +302,9 @@ button.hold.holding::after{width:100%;transition:width .6s linear}
 .keyHelpBox td{padding:5px 14px 5px 0;font-size:13px;border-bottom:1px dashed var(--line)}
 /* Key names in plain monospace: the display font draws "?" like "P". */
 .keyHelpBox td:first-child{font-family:var(--font-micro);font-weight:700;color:var(--accent);white-space:nowrap}
+/* Shazam row on each deck (docs/shazam-study.md) */
+.shzRow{flex-wrap:nowrap;min-width:0}
+.shzState{font-size:12px;color:#9c9;min-width:0;flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.shzPick{max-width:40%;min-width:0;font-size:12px}
+.shzPick[hidden],[data-act="shzload"][hidden]{display:none}
+#shazamBar .shzTitle{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

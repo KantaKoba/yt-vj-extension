@@ -3,3 +3,4 @@ sounddevice
 websockets>=13
 yt-dlp[default]
 av
+shazamio

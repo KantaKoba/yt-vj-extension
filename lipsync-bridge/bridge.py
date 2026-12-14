@@ -45,6 +45,15 @@ WebSocket ws://127.0.0.1:8765 (JSON, field `type`)
     pool-error {code, msg}
     detect {id, title, pos, rate, score} | detect {id: null}
         pos: MV seconds of what is heard now; sent about every second
+    console -> bridge (Shazam, docs/shazam-study.md)
+    shazam {deck, req}            name the song heard (the last 10s)
+    shazam-auto {on}              ask Shazam by itself when the pool
+                                  does not know the song
+  bridge -> console
+    shazam {deck|null, req, auto, found, title, artist, pos, rate,
+            candidates:[{id,title,channel,duration,score}], error}
+        pos: original-recording seconds of what is heard now
+    shazam-state {on}
 """
 import argparse
 import asyncio
@@ -60,6 +69,7 @@ from features import extract, last_frame_lag, resample, SR, FPS
 from matcher import Matcher
 from pool import Identifier, Pool
 import native
+import shazam
 import tools
 
 BRIDGE_VERSION = "0.4.2"
@@ -160,6 +170,12 @@ class Bridge:
         # Detection: the remembered choice, else ON when the pool has songs.
         saved = tools.load_settings().get("detect")
         self.detect_on = bool(saved) if saved is not None else bool(self.pool.items)
+        # Shazam: names songs the pool does not know (docs/shazam-study.md)
+        self.shazam = shazam.ShazamService()
+        auto = tools.load_settings().get("shazam_auto")
+        self.shazam_auto = True if auto is None else bool(auto)
+        self.shazam_hints = {}     # video id -> (pos, rate, t): LipSync search hint
+        self.shazam_auto_last = None
 
     # ---------- audio ----------
     def push_samples(self, block, t=None):
@@ -250,6 +266,12 @@ class Bridge:
         cur = self.ident.current
         if cur and cur["id"] == vid and time.monotonic() - cur["t"] < 5.0:
             self.matcher.seed(cur["pos"], cur["rate"], cur["t"], cur["score"])
+        elif vid in self.shazam_hints:
+            # Shazam heard where we are in the original recording: search
+            # around there first (an MV can differ by its intro).
+            pos, rate, t = self.shazam_hints[vid]
+            if time.monotonic() - t < 300:
+                self.matcher.hint(pos, rate, t)
 
     async def set_video(self, video_id):
         self.video_id = video_id
@@ -360,6 +382,53 @@ class Bridge:
         feats = extract(span)[-int(LIVE_S * FPS):]
         return self.ident.step(feats, self.samples_t - last_frame_lag(len(span)))
 
+    # ---------- Shazam ----------
+    def _shazam_msg(self, res, deck=None, req=None, auto=False):
+        out = {"type": "shazam", "deck": deck, "req": req, "auto": auto, "found": bool(res.get("found")),
+               "error": res.get("error"), "msg": res.get("msg") or res.get("search_error")}
+        if res.get("found"):
+            now = time.monotonic()
+            pos = res["pos"] + res["rate"] * (now - res["t"]) if res.get("has_pos") else None
+            out.update(title=res["title"], artist=res["artist"], genre=res.get("genre"),
+                       pos=round(pos, 3) if pos is not None else None, rate=round(res["rate"], 4),
+                       candidates=res.get("candidates") or [])
+            if res.get("has_pos"):
+                for c in out["candidates"]:
+                    self.shazam_hints[c["id"]] = (res["pos"], res["rate"], res["t"])
+        return out
+
+    async def shazam_request(self, deck, req):
+        res = await self.shazam.identify(self.samples, self.samples_t)
+        print(f"[lipsync] shazam (deck {deck}): " + (f"{res['title']} / {res['artist']}, {len(res.get('candidates') or [])} videos"
+                                                    if res.get("found") else f"no result ({res.get('error')}) {res.get('msg') or ''}"))
+        await self.broadcast(self._shazam_msg(res, deck, req))
+
+    async def shazam_loop(self):
+        """Ask Shazam by itself while the pool does not know the song."""
+        while True:
+            await asyncio.sleep(2)
+            if not (self.shazam_auto and self.clients) or self.samples_t is None:
+                continue
+            if self.silent_since is not None or self.detected is not None:
+                continue
+            m = self.matcher
+            if m is not None and m.state == "track":
+                continue
+            if not self.shazam.auto_due():
+                continue
+            res = await self.shazam.identify(self.samples, self.samples_t, auto=True)
+            self.shazam.auto_done()
+            if not res.get("found"):
+                if res.get("error") == "network":
+                    print(f"[lipsync] shazam (auto): {res.get('msg')}")
+                continue
+            key = (res["title"], res["artist"])
+            if self.shazam_auto_last and self.shazam_auto_last[0] == key and time.monotonic() - self.shazam_auto_last[1] < 180:
+                continue   # same song as the last suggestion
+            self.shazam_auto_last = (key, time.monotonic())
+            print(f"[lipsync] shazam (auto): {res['title']} / {res['artist']}")
+            await self.broadcast(self._shazam_msg(res, auto=True))
+
     # ---------- devices ----------
     async def send_devices(self, ws=None, error=None):
         try:
@@ -457,6 +526,7 @@ class Bridge:
                                           "code": r.get("code"), "msg": r.get("msg")}))
             await self.send_pool(ws)
             await ws.send(json.dumps({"type": "detect-state", "on": self.detect_on}))
+            await ws.send(json.dumps({"type": "shazam-state", "on": self.shazam_auto}))
             async for raw in ws:
                 try:
                     m = json.loads(raw)
@@ -498,6 +568,12 @@ class Bridge:
                     self.detect_on = bool(m.get("on"))
                     tools.save_settings(detect=self.detect_on)
                     await self.broadcast({"type": "detect-state", "on": self.detect_on})
+                elif t == "shazam":
+                    asyncio.create_task(self.shazam_request(m.get("deck"), m.get("req")))
+                elif t == "shazam-auto":
+                    self.shazam_auto = bool(m.get("on"))
+                    tools.save_settings(shazam_auto=self.shazam_auto)
+                    await self.broadcast({"type": "shazam-state", "on": self.shazam_auto})
                 elif t == "hello" and m.get("ext"):
                     asyncio.create_task(self.hello(ws, m["ext"]))
         finally:
@@ -581,7 +657,7 @@ def selftest_decode():
 def selftest():
     """Check a build: every part the bridge needs imports and works."""
     out, ok = {"version": BRIDGE_VERSION, "frozen": bool(getattr(sys, "frozen", False))}, True
-    for mod in ("numpy", "websockets", "yt_dlp", "yt_dlp_ejs", "av", "sounddevice"):
+    for mod in ("numpy", "websockets", "yt_dlp", "yt_dlp_ejs", "av", "sounddevice", "shazamio", "shazamio_core"):
         try:
             __import__(mod)
             out[mod] = "ok"
@@ -592,6 +668,20 @@ def selftest():
         out["devices"] = len(AudioInput.list_devices())
     except Exception as e:
         out["devices"] = f"unavailable: {e}"
+    # Shazam's fingerprint is computed here (only the lookup needs the net)
+    try:
+        import shazamio_core
+        x = (0.3 * np.sin(np.arange(SR * 6) * 2 * np.pi * 440 / SR)).astype(np.float32)
+        # (selftest runs inside the bridge's event loop: use a thread)
+        import concurrent.futures
+        with concurrent.futures.ThreadPoolExecutor(1) as ex:
+            async def sig():
+                return await shazamio_core.Recognizer().recognize_bytes(shazam.wav_bytes(x))
+            ex.submit(asyncio.run, sig()).result(30)
+        out["shazam_signature"] = "ok"
+    except Exception as e:
+        out["shazam_signature"] = f"FAIL {type(e).__name__}: {e}"
+        ok = False
     # decoding the formats YouTube serves (opus in webm, aac in m4a) with
     # PyAV alone: the Windows build has no ffmpeg to fall back on
     out["decode"] = selftest_decode()
@@ -785,7 +875,7 @@ async def main():
                 pass
             bridge.loop.call_soon_threadsafe(setattr, bridge, "native_open", False)
         threading.Thread(target=watch_pipe, daemon=True).start()
-    tasks = [bridge.clock_loop(), bridge.level_loop(), bridge.tick_loop(), bridge.pool_worker(), bridge.detect_loop(),
+    tasks = [bridge.clock_loop(), bridge.level_loop(), bridge.tick_loop(), bridge.pool_worker(), bridge.detect_loop(), bridge.shazam_loop(),
              bridge.idle_loop(is_native or args.exit_when_idle)]
     if args.simulate:
         tasks.append(run_simulate(bridge, args.simulate, args.offset, args.rate))

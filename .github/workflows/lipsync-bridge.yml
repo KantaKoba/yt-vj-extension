@@ -50,11 +50,13 @@ jobs:
           python -B test_bridge_pool.py
           python -B test_native.py
           python -B test_decode.py
+          python -B test_shazam.py
 
       - name: Build
         run: |
           pyinstaller --noconfirm --clean --onedir --console --name ytvj-lipsync `
             --collect-all yt_dlp_ejs --collect-all sounddevice --collect-all av `
+            --collect-all shazamio --collect-all shazamio_core `
             --collect-submodules websockets bridge.py
 
       - name: Self test of the build
