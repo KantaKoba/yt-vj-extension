@@ -6,3 +6,5 @@ extension/_metadata/
 extension/fonts/Y1*
 __pycache__/
 *.pyc
+# anison.info data: the VJ places it in the bridge data folder; not ours to publish
+anison*.csv

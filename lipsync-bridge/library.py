@@ -14,6 +14,11 @@ Files in the bridge's data folder (%USERPROFILE%\\.ytvj-lipsync\\):
                         A song found here is searched by its anime's name
                         in the first wave (no second wave: the full list
                         comes at once). Re-read when the file changes.
+- anison*.csv           the anison.info song database (番組ID, 番組分類,
+                        番組名, 摘要, 放映順, 楽曲ID, 楽曲名, 歌手名),
+                        placed here by the VJ (not in the repository: it
+                        is their data). Looked up after anime-songs.csv:
+                        about 25,000 openings/endings up to 2025.
 """
 import csv
 import json
@@ -35,12 +40,33 @@ def song_key(title, artist=""):
     return f"{norm(title)}|{norm(artist)}"
 
 
+def main_title(t):
+    """Title without what is in brackets ("(TV size)", "~...~")."""
+    t = unicodedata.normalize("NFKC", t or "")
+    t = re.sub(r"[\(（\[【〔].*?[\)）\]】〕]|[~〜～].*?[~〜～]", " ", t)
+    return t.strip()
+
+
+def artist_tokens(a):
+    """Names in an artist credit: split on &, ×, /, 、, feat., with; the
+    character part of "名前(CV:声優)" kept as well as the voice actor."""
+    a = unicodedata.normalize("NFKC", a or "")
+    parts = re.split(r"\s*(?:&|×|/|、|,|feat\.?|ft\.|with|\(CV[:：]?|\)|\(|（|）)\s*", a, flags=re.I)
+    return [p for p in (norm(x) for x in parts) if len(p) >= 2]
+
+
+def tokens_meet(a, b):
+    return any(x == y or (len(x) >= 3 and len(y) >= 3 and (x in y or y in x)) for x in a for y in b)
+
+
 class Library:
     def __init__(self, folder):
         self.folder = folder
         self.videos = None          # song key -> {...}
         self.picks = None           # song key -> {video id: count}
         self.anime = {}             # norm(title) -> [(artist norm, anime, anime_en, kind)]
+        self.anison = {}            # norm(title) -> [(artist tokens, anime, OP/ED, 番組分類)]
+        self.anison_songs = {}      # anime -> its song titles
         self._anime_mtime = None
 
     def _path(self, name):
@@ -150,6 +176,69 @@ class Library:
         except (OSError, csv.Error):
             pass
 
+    def _load_anison(self):
+        """anison.info's CSV (any anison*.csv in the folder), indexed by
+        song title (full and without brackets/subtitles)."""
+        import glob
+        files = sorted(glob.glob(self._path("anison*.csv"))) if self.folder else []
+        sig = tuple((f, os.path.getmtime(f)) for f in files if os.path.exists(f))
+        if sig == getattr(self, "_anison_sig", None):
+            return
+        self._anison_sig = sig
+        self.anison = {}
+        self.anison_songs = {}
+        for f in files:
+            try:
+                with open(f, encoding="utf-8-sig", newline="") as fh:
+                    for r in csv.DictReader(fh):
+                        t, prog = (r.get("楽曲名") or "").strip(), (r.get("番組名") or "").strip()
+                        if not (t and prog):
+                            continue
+                        row = (artist_tokens(r.get("歌手名") or ""), prog, (r.get("摘要") or "").strip(), (r.get("番組分類") or "").strip())
+                        self.anison_songs.setdefault(prog, set()).add(t)
+                        for k in {norm(t), norm(main_title(t))}:
+                            if k:
+                                self.anison.setdefault(k, []).append(row)
+            except (OSError, csv.Error):
+                pass
+
+    def anison_for(self, titles, artist=""):
+        """Anime for a song from anison.info's data: rows with the title;
+        the artist decides between same-named songs (when it cannot, and
+        the rows name different anime, nothing is said)."""
+        self._load_anison()
+        mine = artist_tokens(artist)
+        for t in titles:
+            rows = self.anison.get(norm(t)) or self.anison.get(norm(main_title(t)))
+            if not rows:
+                continue
+            same = [r for r in rows if mine and tokens_meet(mine, r[0])]
+            if not same and len({r[1] for r in rows}) == 1:
+                same = rows
+            if not same:
+                continue
+            # TV series first, then films and others; one name per anime
+            same.sort(key=lambda r: 0 if r[3] == "TV" else 1)
+            out = []
+            for r in same:
+                if r[1] not in out:
+                    out.append(r[1])
+            return out[:2]
+        return []
+
+    def other_songs(self, anime_names, title):
+        """The other songs of these anime (anison.info): a creditless video
+        naming one of them, or naming none when there are others, may be
+        another season's opening."""
+        self._load_anison()
+        mine = {norm(title), norm(main_title(title))}
+        out = set()
+        for a in anime_names:
+            for t in self.anison_songs.get(a, ()):
+                if norm(t) not in mine and norm(main_title(t)) not in mine:
+                    out.add(main_title(t) or t)
+        return sorted(out)
+
     def anime_for(self, titles, artist=""):
         """Anime names (Japanese, then English) for a song, from the CSV:
         by title (any of `titles`); when several rows share the title, the
@@ -166,7 +255,7 @@ class Library:
             for _, a, en, _ in use:
                 out += [x for x in (a, en) if x and x not in out]
             return out[:3]
-        return []
+        return self.anison_for(titles, artist)
 
     def learn_anime(self, title, artist, names):
         """Add what YouTube's titles said (only songs not in the CSV yet)."""

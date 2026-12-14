@@ -319,8 +319,14 @@ def score_entry(e, match):
     known = [norm(x) for x in titles(match) + list(match.get("anime") or [])]
     quoted = [norm(q) for q in re.findall(r"[「『\"“](.+?)[」』\"”]", unicodedata.normalize("NFKC", title))]
     other_song = any(q and not any(k and (k in q or q in k) for k in known) for q in quoted)
+    # the anime's other songs (anison.info): a video naming one of them is
+    # another opening/ending; one naming no song is trusted only when the
+    # anime has no other song
+    others = [norm(x) for x in match.get("anime_other") or [] if len(norm(x)) >= 3]
+    if others and any(o in nt for o in others) and not t_ok:
+        return None
     nc_ok = (e.get("_kind") == "nc" and e.get("_rank", 9) < 3 and CREDITLESS.search(title) and official_ch
-             and not other_song)
+             and not other_song and not others)
     if not (t_ok or nc_ok):
         return None
     s = 10.0
@@ -618,6 +624,8 @@ class ShazamService:
         en, en_a = await self._english(m["key"])
         mm = dict(m, title_en=en, artist_en=en_a)
         known = self.library.anime_for(titles(mm), m["artist"])
+        if known:
+            mm["anime_other"] = self.library.other_songs(known, m["title"])
         try:
             cands = await find_videos(mm, self.search, self.motion_fn, on_partial=part, known_anime=known)
         except Exception as e:

@@ -7,6 +7,8 @@
 3. anime-songs.csv: a hand-written row is used (artist decides between
    songs of the same name); learned names are added as "自動" once; the
    file is re-read when it changes
+3b. anison.info's CSV: the artist decides between same-named songs; TV
+   first; "(TV size)" and "名前(CV:声優)" handled
 4. a song in the CSV is searched by its anime's name in the first wave:
    the full list at once, no second wave
 Run: python -B test_library.py
@@ -80,6 +82,34 @@ with open(os.path.join(d, "anime-songs.csv"), "a", encoding="utf-8", newline="")
     csv.writer(f).writerow(["夜に駆ける", "YOASOBI", "テストアニメ", "", "", "手入力"])
 os.utime(os.path.join(d, "anime-songs.csv"), (time.time() + 5, time.time() + 5))
 check("edited file is re-read", lib.anime_for(["夜に駆ける"], "YOASOBI") == ["テストアニメ"])
+
+
+# 3b. anison.info's CSV (a small made-up sample in the same format)
+da = tempfile.mkdtemp(prefix="lib-anison-", dir=TMP)
+with open(os.path.join(da, "anison.csv"), "w", encoding="utf-8", newline="") as f:
+    w = csv.writer(f)
+    w.writerow(["番組ID", "番組分類", "番組名", "摘要", "放映順", "楽曲ID", "楽曲名", "歌手名"])
+    w.writerow([1, "TV", "【推しの子】", "OP", "", 10, "アイドル", "YOASOBI"])
+    w.writerow([2, "TV", "別のアニメ", "ED", "", 11, "アイドル", "別の人"])
+    w.writerow([3, "MV", "劇場版 呪術廻戦", "OP", "", 12, "青のすみか", "キタニタツヤ"])
+    w.writerow([4, "TV", "呪術廻戦", "OP", "2", 12, "青のすみか", "キタニタツヤ"])
+    w.writerow([5, "TV", "学園アニメ", "OP", "", 13, "Luna say maybe (TV size)", "月村手毬(CV:長月あおい)"])
+la = library.Library(da)
+check("anison.csv: the artist decides between same-named songs", la.anime_for(["アイドル"], "YOASOBI") == ["【推しの子】"]
+      and la.anime_for(["アイドル"], "別の人") == ["別のアニメ"] and la.anime_for(["アイドル"], "誰か") == [], str(la.anime_for(["アイドル"], "YOASOBI")))
+check("anison.csv: TV series first; brackets and character credits handled",
+      la.anime_for(["青のすみか"], "キタニタツヤ") == ["呪術廻戦", "劇場版 呪術廻戦"] and la.anime_for(["Luna say maybe"], "初星学園 & 月村手毬") == ["学園アニメ"],
+      str(la.anime_for(["Luna say maybe"], "初星学園 & 月村手毬")))
+check("anison.csv: a song not in it gives nothing", la.anime_for(["夜に駆ける"], "YOASOBI") == [])
+with open(os.path.join(da, "anison.csv"), "a", encoding="utf-8", newline="") as f:
+    csv.writer(f).writerow([6, "TV", "呪術廻戦", "OP", "1", 14, "廻廻奇譚", "Eve"])
+os.utime(os.path.join(da, "anison.csv"), (time.time() + 5, time.time() + 5))
+check("anison.csv: the anime's other songs are known", la.other_songs(["呪術廻戦"], "青のすみか") == ["廻廻奇譚"], str(la.other_songs(["呪術廻戦"], "青のすみか")))
+m_jjk = {"title": "青のすみか", "artist": "キタニタツヤ", "genre": "Anime", "anime": ["呪術廻戦"], "anime_other": ["廻廻奇譚"]}
+nc = lambda t: shazam.score_entry({"id": "x", "title": t, "channel": "TOHO animation チャンネル", "duration": 90, "_kind": "nc", "_rank": 0}, m_jjk)
+check("another opening of the same anime is not offered; a nameless one neither (the anime has others)",
+      nc("TVアニメ『呪術廻戦』ノンクレジットOP「廻廻奇譚」") is None and nc("TVアニメ『呪術廻戦』ノンクレジットOP") is None
+      and (nc("TVアニメ『呪術廻戦』第2期ノンクレジットOP／キタニタツヤ「青のすみか」") or 0) > 15)
 
 
 # 4
