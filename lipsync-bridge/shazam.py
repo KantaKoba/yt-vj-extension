@@ -1,21 +1,24 @@
 """Shazam: name the song the DJ plays when the pool does not know it, and
-find its music video on YouTube (docs/shazam-study.md).
+find a music video for it on YouTube (docs/shazam-study.md).
 
-- Recognition uses the shazamio package (MIT): the audio fingerprint is
-  computed locally and sent to Shazam's (unofficial) recognition service.
-  The bridge already keeps the last seconds of the microphone, so a
-  request is answered from audio heard *before* the press: no waiting.
+- Recognition: the shazamio package (MIT) computes the fingerprint here
+  and asks Shazam's (unofficial) recognition service.
+- A press listens from that moment (like the Shazam app): queries at 4,
+  7, 10 and 13 seconds of fresh audio, each over everything heard since
+  the press. An answer counts when two queries name the same track at
+  the same place (offset within 1.5s); a lone answer is offered without
+  loading. Measured: degraded microphone audio can match a *cover* of the
+  song once; two agreeing answers rule that out.
+- Songs of the pool are answered at once from the pool's own detection.
 - A match carries `offset` (seconds into the original recording at the
-  start of the sample) and `timeskew` (how much faster it plays, about
-  rate - 1). Measured: the offset is exact to the recording; an MV can
-  be shifted by its intro (0.8s in the song tried), so the bridge only
-  uses it to narrow LipSync's search, never as the final position.
-- Video search: yt-dlp's YouTube search (no download), then our own
-  ranking: official MVs and creditless anime openings/endings first,
-  covers / karaoke / fan edits out, live videos of 2.5D franchises kept.
-- Rate limits: one request at a time; a press within MANUAL_REUSE_S of
-  the last answer gets that answer (the microphone heard the same song);
-  automatic requests are spaced AUTO_GAP_S and back off after errors.
+  start of the sample) and `timeskew` (about rate - 1). An MV can be
+  shifted by its intro, so the bridge only uses the offset to narrow
+  LipSync's search.
+- Videos: YouTube search (yt-dlp, no download) with the Japanese and the
+  English title, "live" and (anime) creditless queries; ranked for a VJ:
+  official MVs, creditless openings and live footage first; covers,
+  karaoke, fan edits out; still images (a jacket with the audio) are
+  detected from YouTube's storyboard thumbnails and dropped.
 """
 import asyncio
 import io
@@ -27,10 +30,15 @@ import wave
 import numpy as np
 
 SR = 16000
-SAMPLE_S = 10.0          # audio sent per request (Shazam needs about 3-12s)
+SAMPLE_S = 10.0          # audio sent per automatic request
 MIN_SAMPLE_S = 4.0
-MANUAL_REUSE_S = 8.0
+LISTEN_AT_S = (4.0, 7.0, 10.0, 13.0)   # a press: query at these seconds of fresh audio
+LISTEN_MAX_S = 12.0      # longest sample sent
+AGREE_OFFSET_S = 1.5
 AUTO_GAP_S = 40.0
+AUTO_CONFIRM_S = 6.0     # automatic: a second look this long after a match
+STILL_MOTION = 12.0      # storyboard tile difference below this = still image
+CHECK_N = 8              # candidates checked for motion
 BACKOFF_MAX_S = 600.0
 SEARCH_N = 8             # results per search query
 
@@ -57,9 +65,9 @@ def prepare(x):
     # y[n] = a * (y[n-1] + x[n] - x[n-1])
     y = a * _iir1(np.diff(x, prepend=x[0]).astype(np.float64), a)
     rms = float(np.sqrt(np.mean(y ** 2)))
-    if rms > 1e-5:
-        y = y * min(20.0, 0.16 / rms)
-    return np.clip(y, -0.95, 0.95).astype(np.float32)
+    if rms > 1e-6:
+        y = y * min(60.0, 0.12 / rms)
+    return np.tanh(y).astype(np.float32)   # soft limit: no hard clipping
 
 
 def _iir1(d, a, block=256):
@@ -85,7 +93,7 @@ def parse_match(res):
     genre = ((t.get("genres") or {}).get("primary")) or ""
     return {"title": t.get("title", ""), "artist": t.get("subtitle", ""), "genre": genre,
             "offset": float(m["offset"]) if m.get("offset") is not None else None,
-            "timeskew": float(m.get("timeskew") or 0.0), "key": t.get("key")}
+            "timeskew": float(m.get("timeskew") or 0.0), "key": str(t.get("key") or t.get("title"))}
 
 
 async def shazam_recognize(samples):
@@ -93,6 +101,14 @@ async def shazam_recognize(samples):
     from shazamio import Shazam
     sh = Shazam(language="ja-JP", endpoint_country="JP")
     return await asyncio.wait_for(sh.recognize(wav_bytes(samples)), 20)
+
+
+async def shazam_english(key):
+    """The track's English title and artist (one metadata request)."""
+    from shazamio import Shazam
+    sh = Shazam(language="en-US", endpoint_country="US")
+    t = await asyncio.wait_for(sh.track_about(int(key)), 10)
+    return (t or {}).get("title") or "", (t or {}).get("subtitle") or ""
 
 
 # ---------- video search and ranking ----------
@@ -130,18 +146,35 @@ def is_anime(match):
     return "anime" in g or "アニメ" in g
 
 
+def titles(match):
+    """The song's names to look for: Japanese and English (when known)."""
+    out = [match["title"]]
+    en = match.get("title_en")
+    if en and norm(en) != norm(match["title"]):
+        out.append(en)
+    return out
+
+
 def queries(match):
+    """(query, kind) pairs. kind "nc": a creditless-video query, whose
+    top results may omit the song's name (official anime channels title
+    them by the anime)."""
     t, a = match["title"], match["artist"]
-    q = [f"{t} {a}", f"{t} {a} MV"]
+    en, en_a = match.get("title_en") or "", match.get("artist_en") or a
+    q = [(f"{t} {a}", ""), (f"{t} {a} MV", ""), (f"{t} {a} live", "")]
+    if en and norm(en) != norm(t):
+        q += [(f"{en} {en_a}", ""), (f"{en} {en_a} live", "")]
     if is_anime(match):
-        q.append(f"{t} ノンクレジット")
+        q.append((f"{t} ノンクレジット", "nc"))
     if FRANCHISE.search(f"{t} {a}"):
-        q.append(f"{t} {a} LIVE")
+        q.append((f"{t} {a} LIVE ライブ映像", ""))
     return q
 
 
-REMIX = re.compile(r"remix|リミックス|bootleg|mashup|マッシュアップ|visuali[sz]er|nightcore|speed ?up|edit\b", re.I)
-FANSUB = re.compile(r"eng ?sub|lyrics|歌詞|romaji|ローマ字|中文|字幕|vietsub|sub español|kan/rom", re.I)
+REMIX = re.compile(r"remix|リミックス|bootleg|mashup|マッシュアップ|nightcore|speed ?up|edit\b", re.I)
+FANSUB = re.compile(r"eng ?sub|歌詞|romaji|ローマ字|中文|字幕|vietsub|sub español|kan/rom", re.I)
+# Usually a still image with the audio: not wanted as a visual.
+STILLISH = re.compile(r"official audio|\baudio\b|lyrics?|リリック|歌詞|visuali[sz]er|full album|試聴|xfd|クロスフェード|crossfade|jacket|ジャケット", re.I)
 
 
 def score_entry(e, match):
@@ -155,18 +188,23 @@ def score_entry(e, match):
     if dur and (dur < 45 or dur > 900):
         return None
     nt, nc = norm(title), norm(ch)
-    song = norm(match["title"])
-    artist = norm(re.split(r"&|＆|feat\.?|ft\.|×|,|、", match["artist"] or "")[0])
-    by_artist = bool(artist) and artist in nc
-    named_artist = bool(artist) and (artist in nt or by_artist)
-    # The song's name must appear. Short names ("アイドル") also appear in
-    # other songs' names: then it must be quoted 「...」 or come with the
-    # artist.
-    quoted = bool(re.search(r"[「『\"“]\s*" + re.escape(unicodedata.normalize("NFKC", match["title"]).lower()) + r"\s*[」』\"”]",
-                            unicodedata.normalize("NFKC", title).lower()))
-    if song and song not in nt and not (len(song) > 8 and song[:8] in nt):
-        return None
-    if len(song) <= 6 and not (quoted or named_artist):
+    artists = [norm(re.split(r"&|＆|feat\.?|ft\.|×|,|、", x or "")[0]) for x in (match["artist"], match.get("artist_en"))]
+    artists = [x for x in artists if x]
+    by_artist = any(x in nc for x in artists)
+    named_artist = by_artist or any(x in nt for x in artists)
+    t_ok = quoted = False
+    for name in titles(match):
+        song = norm(name)
+        if song and (song in nt or (len(song) > 8 and song[:8] in nt)):
+            # Short names ("アイドル", "Idol") also appear in other songs'
+            # names: then quoted 「...」/"..." or with the artist.
+            q = bool(re.search(r"[「『\"“]\s*" + re.escape(unicodedata.normalize("NFKC", name).lower()) + r"\s*[」』\"”]",
+                               unicodedata.normalize("NFKC", title).lower()))
+            if len(song) > 6 or q or named_artist:
+                t_ok, quoted = True, quoted or q
+    official_ch = bool(LABEL.search(ch)) or "official" in ch.lower() or "公式" in ch or by_artist
+    nc_ok = e.get("_kind") == "nc" and e.get("_rank", 9) < 3 and CREDITLESS.search(title) and official_ch
+    if not (t_ok or nc_ok):
         return None
     s = 10.0
     if by_artist:
@@ -175,29 +213,30 @@ def score_entry(e, match):
         s += 1
     if quoted:
         s += 1
-    if OFFICIAL.search(title):
+    if OFFICIAL.search(title) and not STILLISH.search(title):
         s += 4
     if CREDITLESS.search(title):
         s += 5
     elif OPED.search(title) and is_anime(match):
         s += 2
-    official_ch = bool(LABEL.search(ch)) or "official" in ch.lower() or "公式" in ch or by_artist
     if official_ch:
         s += 3
     elif FANSUB.search(title):
         s -= 4     # a re-upload with subtitles
+    if LIVE.search(title):
+        s += 4     # live footage is what the VJ wants
+    if STILLISH.search(title):
+        s -= 8
     if REMIX.search(title) and not REMIX.search(match["title"]):
         s -= 6
-    if LIVE.search(title):
-        s += 1 if FRANCHISE.search(both + " " + match["artist"]) else -3
     if ch.endswith(" - Topic") or ch.endswith("- トピック"):
-        s -= 6   # a still image: useless as a visual
+        s -= 12    # a still image
     if dur and 72 <= dur <= 100 and CREDITLESS.search(title):
-        s += 1   # TV-size opening/ending
+        s += 1     # TV-size opening/ending
     return s
 
 
-def rank(entries, match, limit=5):
+def rank(entries, match, limit=None):
     seen, out = set(), []
     for e in entries:
         vid = e.get("id")
@@ -211,7 +250,7 @@ def rank(entries, match, limit=5):
     out.sort(key=lambda c: (-c["score"], c["order"]))
     for c in out:
         del c["order"]
-    return out[:limit]
+    return out[:limit] if limit else out
 
 
 def ytsearch(query, n=SEARCH_N):
@@ -223,71 +262,206 @@ def ytsearch(query, n=SEARCH_N):
     return list(info.get("entries") or [])
 
 
-async def find_videos(match, search=ytsearch):
+def motion(video_id):
+    """How much the picture changes, from YouTube's storyboard (a sheet of
+    small thumbnails taken through the video): the median difference
+    between neighbouring thumbnails. A still image (jacket + audio) gives
+    about 3, a music video, an anime opening or live footage 40-90.
+    None when it cannot be told."""
+    import urllib.request
+    import av
+    import yt_dlp
+    import tools
+    with yt_dlp.YoutubeDL(tools._ydl_opts(skip_download=True, noplaylist=True)) as ydl:
+        info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False)
+    sbs = sorted((f for f in info.get("formats", []) if str(f.get("format_id", "")).startswith("sb") and f.get("fragments")),
+                 key=lambda f: f.get("width") or 0)
+    if not sbs:
+        return None
+    sb = sbs[len(sbs) // 2]
+    frs = sb["fragments"]
+    url = frs[len(frs) // 2]["url"]
+    data = urllib.request.urlopen(url, timeout=8).read()
+    with av.open(io.BytesIO(data)) as c:
+        img = next(c.decode(video=0)).to_ndarray(format="gray").astype(np.float32)
+    rows, cols = int(sb.get("rows") or 1), int(sb.get("columns") or 1)
+    h, w = img.shape[0] // rows, img.shape[1] // cols
+    tiles = [img[r * h:(r + 1) * h, c * w:(c + 1) * w] for r in range(rows) for c in range(cols)]
+    tiles = [t for t in tiles if t.std() > 2]          # black padding at the end
+    if len(tiles) < 3:
+        return None
+    return float(np.median([np.abs(tiles[i] - tiles[i + 1]).mean() for i in range(len(tiles) - 1)]))
+
+
+async def find_videos(match, search=ytsearch, motion_fn=motion, limit=5):
     qs = queries(match)
-    results = await asyncio.gather(*[asyncio.to_thread(search, q) for q in qs], return_exceptions=True)
+    results = await asyncio.gather(*[asyncio.to_thread(search, q) for q, _ in qs], return_exceptions=True)
     entries = []
-    for r in results:
+    for (q, kind), r in zip(qs, results):
         if isinstance(r, list):
-            entries.extend(r)
-    return rank(entries, match)
+            for k, e in enumerate(r):
+                entries.append(dict(e, _kind=kind, _rank=k))
+    ranked = rank(entries, match)
+    if motion_fn is None:
+        return ranked[:limit]
+    # Drop still images among the best few (checked side by side).
+    top = ranked[:CHECK_N]
+    ms = await asyncio.gather(*[asyncio.wait_for(asyncio.to_thread(motion_fn, c["id"]), 12) for c in top], return_exceptions=True)
+    out = []
+    for c, m in zip(top, ms):
+        m = m if isinstance(m, float) else None
+        if m is not None and m < STILL_MOTION:
+            continue
+        c["motion"] = None if m is None else round(m, 1)
+        if m is None:
+            c["score"] -= 2   # unknown: below the ones seen moving
+        out.append(c)
+    out.sort(key=lambda c: -c["score"])
+    return out[:limit]
 
 
 # ---------- service ----------
 
+def agree(a, b):
+    return a["key"] == b["key"] and a["offset"] is not None and b["offset"] is not None and abs(a["offset"] - b["offset"]) < AGREE_OFFSET_S
+
+
 class ShazamService:
-    """One request at a time, answers shared, automatic use paced."""
-    def __init__(self, recognize=shazam_recognize, search=ytsearch, clock=time.monotonic):
+    """Presses listen from the press; one listening at a time (a press
+    while one runs gets its answer: one microphone, one song)."""
+    def __init__(self, recognize=shazam_recognize, search=ytsearch, clock=time.monotonic,
+                 english=shazam_english, motion_fn=motion, listen_at=LISTEN_AT_S, save_dir=None):
         self.recognize = recognize
         self.search = search
         self.clock = clock
+        self.english = english
+        self.motion_fn = motion_fn
+        self.listen_at = listen_at
+        self.save_dir = save_dir
         self.lock = asyncio.Lock()
-        self.last = None          # last answer (dict), with "t"
+        self.running = None        # the listening in progress (a Task)
         self.next_auto = 0.0
         self.backoff = AUTO_GAP_S
 
-    def sample(self, samples, samples_t):
-        """The last SAMPLE_S of audio and the time of its first sample."""
-        if samples_t is None or len(samples) < int(MIN_SAMPLE_S * SR):
-            return None, None
-        x = samples[-int(SAMPLE_S * SR):]
-        return x, samples_t - len(x) / SR
+    def _save(self, x):
+        """Keep the last sample sent (bridge data folder) to check what
+        Shazam heard. Overwritten each time; never sent anywhere else."""
+        if not self.save_dir:
+            return
+        try:
+            import os
+            with open(os.path.join(self.save_dir, "shazam-last.wav"), "wb") as f:
+                f.write(wav_bytes(x))
+        except OSError:
+            pass
+
+    async def _ask(self, x):
+        y = prepare(x)
+        self._save(y)
+        return parse_match(await self.recognize(y))
+
+    async def _answer(self, m, t0, confirmed):
+        rate = 1.0 + m["timeskew"] if abs(m["timeskew"]) < 0.12 else 1.0
+        out = {"found": True, "confirmed": confirmed, "title": m["title"], "artist": m["artist"], "genre": m["genre"],
+               "pos": (m["offset"] or 0.0), "t": t0, "rate": rate, "has_pos": m["offset"] is not None}
+        try:
+            en, en_a = await self.english(m["key"]) if self.english and str(m["key"]).isdigit() else ("", "")
+        except Exception:
+            en, en_a = "", ""
+        m = dict(m, title_en=en, artist_en=en_a)
+        out["title_en"] = en
+        try:
+            out["candidates"] = await find_videos(m, self.search, self.motion_fn)
+        except Exception as e:
+            out["candidates"] = []
+            out["search_error"] = f"{type(e).__name__}: {e}"[-200:]
+        return out
+
+    async def listen(self, audio, progress=None):
+        """A press: listen from now. audio() -> (samples, samples_t)."""
+        if self.running and not self.running.done():
+            return await asyncio.shield(self.running)
+        self.running = asyncio.ensure_future(self._listen(audio, progress))
+        return await asyncio.shield(self.running)
+
+    async def _listen(self, audio, progress):
+        async with self.lock:
+            t_press = self.clock()
+            seen = []
+            last_err = None
+            for at in self.listen_at:
+                while True:
+                    samples, st = audio()
+                    if st is None or self.clock() - st > 1.5:
+                        return {"found": False, "error": "noaudio"}
+                    if st - t_press >= at:
+                        break
+                    await asyncio.sleep(0.1)
+                n = int(min(st - t_press, LISTEN_MAX_S) * SR)
+                x = samples[-n:]
+                t0 = st - len(x) / SR
+                if progress:
+                    await progress(round(at))
+                if float(np.sqrt(np.mean(x ** 2))) < 0.0005:
+                    last_err = "silent"
+                    continue
+                try:
+                    m = await self._ask(x)
+                except Exception as e:
+                    return {"found": False, "error": "network", "msg": f"{type(e).__name__}: {e}"[-200:]}
+                if not m:
+                    last_err = last_err or "nomatch"
+                    continue
+                # the window always starts at the press: same song = same offset
+                m["t0"] = t0
+                for o in seen:
+                    if agree(o, dict(m, offset=(m["offset"] or 0) - (t0 - o["t0"]))):
+                        return await self._answer(m, t0, True)
+                seen.append(m)
+            if seen:
+                # one answer only (or answers that disagree): offer, not load
+                keys = [o["key"] for o in seen]
+                best = max(seen, key=lambda o: keys.count(o["key"]))
+                return await self._answer(best, best["t0"], False)
+            return {"found": False, "error": last_err or "nomatch"}
 
     async def identify(self, samples, samples_t, auto=False):
-        """{found, title, artist, genre, pos, t, rate, candidates, error}.
-        pos is the position in the original recording at bridge time t."""
+        """Automatic look at the last SAMPLE_S (no waiting); a match is
+        confirmed by a second look AUTO_CONFIRM_S later."""
         async with self.lock:
-            now = self.clock()
-            if self.last and now - self.last["t_answer"] < MANUAL_REUSE_S and not auto:
-                return dict(self.last, reused=True)
-            x, t0 = self.sample(samples, samples_t)
-            if x is None:
+            if samples_t is None or len(samples) < int(MIN_SAMPLE_S * SR):
                 return {"found": False, "error": "short"}
+            if self.clock() - samples_t > 1.5:
+                return {"found": False, "error": "noaudio"}
+            x = samples[-int(SAMPLE_S * SR):]
+            t0 = samples_t - len(x) / SR
             if float(np.sqrt(np.mean(x ** 2))) < 0.004:
                 return {"found": False, "error": "silent"}
             try:
-                res = await self.recognize(prepare(x))
+                m = await self._ask(x)
             except Exception as e:
                 self.backoff = min(BACKOFF_MAX_S, self.backoff * 2)
                 self.next_auto = self.clock() + self.backoff
                 return {"found": False, "error": "network", "msg": f"{type(e).__name__}: {e}"[-200:]}
             self.backoff = AUTO_GAP_S
-            m = parse_match(res)
             if not m:
-                out = {"found": False, "error": "nomatch", "t_answer": self.clock()}
-                self.last = out
-                return dict(out)
-            rate = 1.0 + m["timeskew"] if abs(m["timeskew"]) < 0.12 else 1.0
-            out = {"found": True, "title": m["title"], "artist": m["artist"], "genre": m["genre"],
-                   "pos": (m["offset"] or 0.0), "t": t0, "rate": rate, "has_pos": m["offset"] is not None}
+                return {"found": False, "error": "nomatch"}
+            m["t0"] = t0
+            return {"found": False, "error": "pending", "match": m}
+
+    async def confirm(self, first, samples, samples_t):
+        """Second automatic look: the same track, moved on by the time
+        that passed. Returns the answer or a not-found."""
+        async with self.lock:
+            x = samples[-int(SAMPLE_S * SR):]
+            t0 = samples_t - len(x) / SR
             try:
-                out["candidates"] = await find_videos(m, self.search)
+                m = await self._ask(x)
             except Exception as e:
-                out["candidates"] = []
-                out["search_error"] = f"{type(e).__name__}: {e}"[-200:]
-            out["t_answer"] = self.clock()
-            self.last = out
-            return dict(out)
+                return {"found": False, "error": "network", "msg": f"{type(e).__name__}: {e}"[-200:]}
+            if m and agree(first, dict(m, offset=(m["offset"] or 0) - (t0 - first["t0"]) * 1.0)):
+                return await self._answer(m, t0, True)
+            return {"found": False, "error": "unconfirmed"}
 
     def auto_due(self):
         return self.clock() >= self.next_auto and not self.lock.locked()

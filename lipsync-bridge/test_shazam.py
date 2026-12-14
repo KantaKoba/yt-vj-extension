@@ -1,12 +1,16 @@
-"""Shazam tests (no network: Shazam and the YouTube search are faked).
+"""Shazam tests (no network: Shazam, the YouTube search and the
+storyboard check are faked).
 
-1. ranking: official MV and creditless OP first; covers, karaoke, remixes,
-   "- Topic" stills and other songs with the same short name pushed out
-2. service: position and rate from Shazam's answer, a press soon after an
-   answer reuses it, silence is not sent, errors back off the auto mode
-3. bridge over WebSocket: `shazam` from a deck comes back to that deck
-   with the song, the heard position and candidates; choosing a candidate
-   arms LipSync with Shazam's position as a search hint
+1. ranking: official MV, creditless OP and live footage first; covers,
+   karaoke, other songs with the same short name out; audio-only and
+   lyric uploads, Topic stills, remixes down; English titles match too
+2. still images: candidates whose storyboard does not move are dropped
+3. a press listens from the press: answers only when two looks agree
+   (a one-off cover match is not taken); a lone answer is offered as
+   unconfirmed; stopped audio is reported; a second press joins
+4. automatic: a match is shown only after a second look agrees
+5. bridge over WebSocket: progress, answer to the pressing deck, the
+   LipSync hint; a pool song is answered at once from the pool
 Run: python -B test_shazam.py
 """
 import asyncio
@@ -44,70 +48,133 @@ def free_port():
 
 
 # 1. ranking
-match = {"title": "アイドル", "artist": "YOASOBI", "genre": "Anime"}
+match = {"title": "アイドル", "artist": "YOASOBI", "genre": "Anime", "title_en": "Idol", "artist_en": "YOASOBI"}
 entries = [
     {"id": "cover000001", "title": "アイドル / YOASOBI 歌ってみた", "channel": "someone", "duration": 220},
     {"id": "karaoke0001", "title": "【カラオケ】アイドル YOASOBI", "channel": "karaoke ch", "duration": 220},
     {"id": "topic000001", "title": "アイドル", "channel": "YOASOBI - Topic", "duration": 213},
     {"id": "other000001", "title": "未来型アイドル（ノンクレジット）", "channel": "fan", "duration": 91},
     {"id": "remix000001", "title": "YOASOBI「アイドル」(xx Remix)", "channel": "dj", "duration": 200},
-    {"id": "fansub00001", "title": "YOASOBI - Idol「アイドル」Lyrics [Kan/Rom/Eng]", "channel": "subs", "duration": 214},
-    {"id": "ncop0000001", "title": "TVアニメ『推しの子』ノンクレジットOP｜YOASOBI「アイドル」", "channel": "KADOKAWAanime", "duration": 90},
+    {"id": "lyric000001", "title": "YOASOBI - Idol「アイドル」Lyrics [Kan/Rom/Eng]", "channel": "subs", "duration": 214},
+    {"id": "audio000001", "title": "Yoasobi - Idol (Official Audio)", "channel": "Kokoro", "duration": 214},
+    {"id": "live0000001", "title": "YOASOBI「アイドル」from ARENA TOUR 2023", "channel": "YOASOBI", "duration": 293},
+    {"id": "enlive00001", "title": '"Idol" - YOASOBI live at GRAMMY Museum', "channel": "GRAMMY Museum", "duration": 300},
+    {"id": "ncop0000001", "title": "【OSHI NO KO】 Non-Credit Opening", "channel": "TVアニメ【推しの子】公式チャンネル", "duration": 90, "_kind": "nc", "_rank": 0},
     {"id": "officialmv1", "title": "YOASOBI「アイドル」 Official Music Video", "channel": "YOASOBI", "duration": 226},
     {"id": "officialmv1", "title": "duplicate", "channel": "x", "duration": 226},
 ]
 r = shazam.rank(entries, match)
 ids = [c["id"] for c in r]
-check("official MV and creditless OP rank first", ids[:2] == ["officialmv1", "ncop0000001"], str(ids))
+check("official MV, live footage and the creditless OP rank first", ids[0] == "officialmv1" and set(ids[:4]) == {"officialmv1", "live0000001", "enlive00001", "ncop0000001"}, str(ids))
+check("creditless OP found without the song's name (from the creditless query)", "ncop0000001" in ids)
+check("English title matches (live at the GRAMMY Museum)", "enlive00001" in ids[:5], str(ids))
 check("covers, karaoke and another song with the same short name are out",
       not {"cover000001", "karaoke0001", "other000001"} & set(ids), str(ids))
-check("remix, fan subtitles and Topic stills rank below", set(ids[2:]) <= {"remix000001", "fansub00001", "topic000001"} and len(ids) == len(set(ids)), str(ids))
-check("anime: a creditless query is made", any("ノンクレジット" in q for q in shazam.queries(match)))
-check("2.5D franchise: a LIVE query is made", any(q.endswith("LIVE") for q in shazam.queries({"title": "Dream Believers", "artist": "蓮ノ空女学院スクールアイドルクラブ", "genre": "Anime"})))
+low = {"topic000001", "lyric000001", "audio000001", "remix000001"}
+check("Topic stills, audio-only, lyric uploads and remixes rank last", set(ids[-len(low):]) == low and len(ids) == len(set(ids)), str(ids))
+qs = [q for q, _ in shazam.queries(match)]
+check("queries: Japanese, English, live and creditless", any(q.startswith("Idol") for q in qs) and any(q.endswith("live") for q in qs)
+      and any("ノンクレジット" in q for q in qs), str(qs))
+check("2.5D franchise: a live-footage query is made", any("ライブ映像" in q for q, _ in shazam.queries({"title": "Dream Believers", "artist": "蓮ノ空女学院スクールアイドルクラブ", "genre": "Anime"})))
 
 
-# 2. service
-class Clock:
-    t = 1000.0
+# 2. still images
+async def still_checks():
+    def search(q):
+        return [{"id": "movingmv001", "title": "Band「Song」Official Music Video", "channel": "Band", "duration": 200},
+                {"id": "stillmv0001", "title": "Band「Song」MV", "channel": "Band", "duration": 200},
+                {"id": "unknownmv01", "title": "Band「Song」MV short", "channel": "Band", "duration": 120}]
+    mo = {"movingmv001": 61.0, "stillmv0001": 2.7, "unknownmv01": None}
+    out = await shazam.find_videos({"title": "Song", "artist": "Band", "genre": "Pop"}, search, lambda v: mo[v])
+    ids = [c["id"] for c in out]
+    check("still images (storyboard does not move) are dropped", ids == ["movingmv001", "unknownmv01"], str([(c["id"], c.get("motion")) for c in out]))
+asyncio.run(still_checks())
+
+
+# 3./4. service
+class Mic:
+    """A microphone that keeps producing audio (real clock)."""
+    def __init__(self, level=0.1):
+        self.t0 = time.monotonic()
+        self.level = level
+        self.stopped_at = None
 
     def __call__(self):
-        return self.t
+        now = time.monotonic() if self.stopped_at is None else self.stopped_at
+        n = int(min(14.0, now - self.t0 + 14.0) * SR)
+        return np.random.default_rng(int(now * 10)).normal(0, self.level, n).astype(np.float32), now
 
 
-async def service_checks():
-    clock = Clock()
+def fake(answers):
+    """recognize(): answers in order (None = no match); offsets given at
+    the press, as Shazam reports them for windows starting there."""
     calls = []
 
     async def rec(x):
-        calls.append(len(x))
-        return {"track": {"title": "Song", "subtitle": "Artist", "genres": {"primary": "J-Pop"}},
-                "matches": [{"offset": 61.5, "timeskew": 0.0396}]}
+        a = answers[min(len(calls), len(answers) - 1)]
+        calls.append(len(x) / SR)
+        if a is None:
+            return {}
+        return {"track": {"key": a[0], "title": a[1], "subtitle": "Artist", "genres": {"primary": "J-Pop"}},
+                "matches": [{"offset": a[2], "timeskew": 0.0}]}
+    return rec, calls
 
-    def search(q):
-        return [{"id": "aaaaaaaaaaa", "title": "Artist「Song」MV", "channel": "Artist", "duration": 200}]
-    sv = shazam.ShazamService(recognize=rec, search=search, clock=clock)
-    rng = np.random.default_rng(1)
-    loud = rng.normal(0, 0.1, 12 * SR).astype(np.float32)
-    res = await sv.identify(loud, 500.0)
-    check("answer: song, position at the sample start, rate from timeskew",
-          res["found"] and res["title"] == "Song" and res["pos"] == 61.5 and abs(res["t"] - (500.0 - 10.0)) < 1e-6
-          and abs(res["rate"] - 1.0396) < 1e-9 and res["candidates"][0]["id"] == "aaaaaaaaaaa", json.dumps({k: v for k, v in res.items() if k != "candidates"}))
-    check("10s of audio sent", calls == [10 * SR], str(calls))
-    clock.t += 3
-    res2 = await sv.identify(loud, 503.0)
-    check("a press 3s later reuses the answer (no second request)", res2.get("reused") and len(calls) == 1)
-    clock.t += 20
-    res3 = await sv.identify(np.zeros(12 * SR, dtype=np.float32), 523.0)
-    check("silence is not sent", res3["error"] == "silent" and len(calls) == 1)
+
+def search(q):
+    return [{"id": "aaaaaaaaaaa", "title": "Artist「Song」MV", "channel": "Artist", "duration": 200}]
+
+
+FAST = (0.2, 0.4, 0.6, 0.8)
+
+
+async def service_checks():
+    rec, calls = fake([("1", "Song", 61.5), ("1", "Song", 61.6)])
+    sv = shazam.ShazamService(recognize=rec, search=search, english=None, motion_fn=None, listen_at=FAST)
+    prog = []
+
+    async def p(sec):
+        prog.append(sec)
+    res = await sv.listen(Mic(), p)
+    check("press: confirmed when two looks agree; listens from the press",
+          res["found"] and res["confirmed"] and res["title"] == "Song" and len(calls) == 2 and calls[0] < calls[1] <= 0.6 and len(prog) == 2,
+          f"calls={calls} prog={prog}")
+    rec, calls = fake([("9", "Cover of Song", 147.8), ("1", "Song", 61.5), ("1", "Song", 61.5)])
+    sv = shazam.ShazamService(recognize=rec, search=search, english=None, motion_fn=None, listen_at=FAST)
+    res = await sv.listen(Mic())
+    check("a one-off cover match is not taken", res["found"] and res["confirmed"] and res["title"] == "Song", res.get("title"))
+    rec, calls = fake([None, ("1", "Song", 61.5), None, None])
+    sv = shazam.ShazamService(recognize=rec, search=search, english=None, motion_fn=None, listen_at=FAST)
+    res = await sv.listen(Mic())
+    check("a lone answer is offered as unconfirmed", res["found"] and not res["confirmed"] and len(calls) == 4)
+    rec, calls = fake([("1", "Song", 61.5)])
+    sv = shazam.ShazamService(recognize=rec, search=search, english=None, motion_fn=None, listen_at=FAST)
+    mic = Mic()
+    mic.stopped_at = time.monotonic() - 3.0
+    res = await sv.listen(mic)
+    check("audio that stopped coming is reported (not an old answer)", res == {"found": False, "error": "noaudio"} and not calls)
+    rec, calls = fake([("1", "Song", 61.5), ("1", "Song", 61.5)])
+    sv = shazam.ShazamService(recognize=rec, search=search, english=None, motion_fn=None, listen_at=FAST)
+    m = Mic()
+    r1, r2 = await asyncio.gather(sv.listen(m), sv.listen(m))
+    check("a second press during a listening joins it", r1["title"] == r2["title"] == "Song" and len(calls) == 2, f"calls={len(calls)}")
+    rec, calls = fake([("1", "Song", 30.0), ("1", "Song", 36.1)])
+    sv = shazam.ShazamService(recognize=rec, search=search, english=None, motion_fn=None)
+    s0 = time.monotonic()
+    first = await sv.identify(*Mic()(), auto=True)
+    first["match"]["t0"] = s0
+    samples, st = Mic()()
+    sv.clock = lambda: st
+    second = await sv.confirm(dict(first["match"], t0=st - 10.0 - 6.0), samples, st)
+    check("automatic: shown only after a second look agrees", first["error"] == "pending" and second["found"] and second["confirmed"], json.dumps(second)[:120])
 
     async def broken(x):
         raise OSError("offline")
-    sv2 = shazam.ShazamService(recognize=broken, search=search, clock=clock)
-    r1 = await sv2.identify(loud, 600.0, auto=True)
-    gap1 = sv2.next_auto - clock.t
-    r2 = await sv2.identify(loud, 600.0, auto=True)
-    gap2 = sv2.next_auto - clock.t
-    check("errors back off the automatic requests", r1["error"] == "network" and gap2 > gap1 >= shazam.AUTO_GAP_S, f"{gap1} {gap2}")
+    sv2 = shazam.ShazamService(recognize=broken, search=search, english=None, motion_fn=None)
+    r1 = await sv2.identify(*Mic()(), auto=True)
+    gap1 = sv2.next_auto - sv2.clock()
+    r2 = await sv2.identify(*Mic()(), auto=True)
+    gap2 = sv2.next_auto - sv2.clock()
+    check("errors back off the automatic requests", r1["error"] == "network" and gap2 > gap1 >= shazam.AUTO_GAP_S - 1, f"{gap1:.0f} {gap2:.0f}")
 
 asyncio.run(service_checks())
 
@@ -130,17 +197,17 @@ async def bridge_checks():
     audio = make_ref_audio(60, seed=301)
     vid = "mvshazam001"
     np.save(tools.cache_path(vid), extract(audio).astype(np.float16))
-    heard_at = {}
 
     async def rec(x):
-        # "Shazam": the original recording starts 0.8s before the MV
-        heard_at["t"] = time.monotonic()
-        return {"track": {"title": "Hint Song", "subtitle": "Band", "genres": {"primary": "Anime"}},
-                "matches": [{"offset": 20.0 + (heard_at["t"] - t_feed) - 10.0 - 0.8, "timeskew": 0.0}]}
+        # "Shazam": position at the start of the sample, in the original
+        # recording, which starts 0.8s before the MV
+        start = time.monotonic() - len(x) / SR
+        return {"track": {"key": "5", "title": "Hint Song", "subtitle": "Band", "genres": {"primary": "Anime"}},
+                "matches": [{"offset": 20.0 + (start - t_feed) - 0.8, "timeskew": 0.0}]}
 
     br = B.Bridge()
     br.loop = asyncio.get_running_loop()
-    br.shazam = shazam.ShazamService(recognize=rec, search=lambda q: [
+    br.shazam = shazam.ShazamService(recognize=rec, english=None, motion_fn=None, listen_at=(1.0, 2.0, 3.0), search=lambda q: [
         {"id": vid, "title": "Band「Hint Song」Official Music Video", "channel": "Band", "duration": 60}])
     port = free_port()
     server = await websockets.serve(br.handle, "127.0.0.1", port)
@@ -148,16 +215,20 @@ async def bridge_checks():
     tasks = [asyncio.create_task(c) for c in (br.clock_loop(), br.tick_loop(), feed(br, audio, 20.0, 1.0))]
     try:
         async with websockets.connect(f"ws://127.0.0.1:{port}") as ws:
-            await asyncio.sleep(10.5)
+            await asyncio.sleep(4.0)
+            t_press = time.monotonic()
             await ws.send(json.dumps({"type": "shazam", "deck": 2, "req": 7}))
-            got = None
-            t_end = time.monotonic() + 10
+            got, prog = None, []
+            t_end = time.monotonic() + 15
             while time.monotonic() < t_end and not got:
                 m = json.loads(await asyncio.wait_for(ws.recv(), 5))
+                if m["type"] == "shazam-progress":
+                    prog.append(m["sec"])
                 if m["type"] == "shazam":
                     got = (time.monotonic(), m)
-            check("deck's request answered to that deck", got and got[1]["deck"] == 2 and got[1]["req"] == 7 and got[1]["found"]
-                  and got[1]["title"] == "Hint Song" and got[1]["candidates"][0]["id"] == vid, json.dumps(got and got[1])[:200])
+            check("deck's press: progress, then the answer to that deck", got and got[1]["deck"] == 2 and got[1]["req"] == 7 and got[1]["found"]
+                  and got[1]["confirmed"] and got[1]["title"] == "Hint Song" and got[1]["candidates"][0]["id"] == vid and prog[:1] == [1]
+                  and got[0] - t_press >= 2.0, json.dumps(got and got[1])[:200] + f" prog={prog}")
             if got:
                 truth = 20.0 + (got[0] - t_feed) - 0.8
                 check("position = what is heard now (original recording)", abs(got[1]["pos"] - truth) < 0.3, f"{got[1]['pos']:.2f} vs {truth:.2f}")
@@ -169,6 +240,19 @@ async def bridge_checks():
                     hinted = br.matcher.hint_ is not None or br.matcher.state == "track"
                     break
             check("choosing the candidate arms LipSync with Shazam's hint", hinted is True)
+            # a pool song: answered at once from the pool's own detection
+            br.pool.items["poolsong001"] = {"title": "Pool Song", "state": "ready", "code": None, "added": 0}
+            br.ident.current = {"id": "poolsong001", "pos": 33.0, "rate": 1.0, "t": time.monotonic(), "score": 0.5}
+            br.detected = "poolsong001"
+            t0 = time.monotonic()
+            await ws.send(json.dumps({"type": "shazam", "deck": 0, "req": 8}))
+            pm = None
+            while time.monotonic() - t0 < 5 and not pm:
+                m = json.loads(await asyncio.wait_for(ws.recv(), 5))
+                if m["type"] == "shazam" and m.get("req") == 8:
+                    pm = m
+            check("pool song: answered at once from the pool", pm and pm["source"] == "pool" and pm["candidates"][0]["id"] == "poolsong001"
+                  and time.monotonic() - t0 < 1.0 and abs(pm["pos"] - 33.0) < 0.5, json.dumps(pm)[:160])
     finally:
         for t in tasks:
             t.cancel()

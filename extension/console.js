@@ -434,6 +434,8 @@ async function loadDeck(i, raw, startAt) {
   if (!id || id.length < 6) { d.statusEl.textContent = "URLを入れてね"; return; }
   d.id = id; d.url = "https://www.youtube.com/watch?v=" + id;
   d.statusEl.textContent = "読み込み中…";
+  // A video loaded some other way: the Shazam answer no longer applies.
+  if (!d._shzLoading) shazamClear(d);
   const saved = await chrome.storage.local.get("v_" + id);
   const pref = saved["v_" + id];
   // A new video starts with its own bar-head phase (0 until tapped).
@@ -613,6 +615,7 @@ function seekTo(i, t) {
 }
 function nudge(i, ms) { seekTo(i, posOf(decks[i]).pos + ms / 1000); }
 function ejectDeck(i) {
+  shazamClear(decks[i]);
   const d = decks[i];
   d.id = null;
   d.sync = { id: null, currentTime: 0, baseTime: Date.now(), rate: 1, paused: false, duration: 0, volume: d.volume, muted: d.muted, ccOn: d.ccOn, fx: d.fx, loop: null, loopStart: 0, loopEnd: 0 };
@@ -815,6 +818,7 @@ async function lsConnect() {
     else if (m.type === "detect") detectShow(m);
     else if (m.type === "bridge-info") lsBridgeShow(`接続中 v${m.version}${m.native ? "（自動起動）" : ""}`);
     else if (m.type === "shazam") shazamShow(m);
+    else if (m.type === "shazam-progress") { const d = decks[m.deck]; if (d && m.req === d.shzReq) shzSay(d, `聞き取り中… ${m.sec}秒`); }
     else if (m.type === "shazam-state") { shazamAuto = !!m.on; shazamAutoBtnShow(); }
     else if (m.type === "detect-state") { detectOn = !!m.on; detectBtnShow(); if (!detectOn) detectShow({ id: null }); }
   };
@@ -1094,16 +1098,28 @@ function shazamAsk(i) {
   if (!lsWs) { shzSay(d, "ブリッジ未接続", true); return; }
   d.shzReq = ++shazamReq;
   d.shzBtn.disabled = true;
-  shzSay(d, "照合中…");
+  shzSay(d, "聞き取り中…");
   lsSend({ type: "shazam", deck: i, req: d.shzReq });
   clearTimeout(d.shzT);
-  d.shzT = setTimeout(() => { if (d.shzReq && d.shzBtn.disabled) { d.shzBtn.disabled = false; shzSay(d, "応答なし", true); } }, 45000);
+  d.shzT = setTimeout(() => { if (d.shzReq && d.shzBtn.disabled) { d.shzBtn.disabled = false; shzSay(d, "応答なし", true); } }, 70000);
 }
 function shzSay(d, t, err) {
   setTxt(d.shzStateEl, t);
   d.shzStateEl.classList.toggle("warnText", !!err);
 }
-const SHZ_ERR = { silent: "音が小さい", short: "音がまだ足りない", nomatch: "見つからない（Shazam に無い曲かも）", network: "Shazam に届かない（ネット）" };
+const SHZ_ERR = { silent: "音が小さい", short: "音がまだ足りない", nomatch: "見つからない（Shazam に無い曲かも）", network: "Shazam に届かない（ネット）", noaudio: "マイクの音が届いていない（LIPSYNC入力を確認）" };
+function shazamClear(d) {
+  if (!d || !d.shzStateEl) return;
+  d.shzLast = null;
+  d.shzReq = 0;
+  d.shzBtn.disabled = false;
+  clearTimeout(d.shzT);
+  shzSay(d, "");
+  d.shzStateEl.title = "";
+  d.shzPick.hidden = true;
+  d.shzPick.innerHTML = "";
+  d.shzLoadBtn.hidden = true;
+}
 function shazamCandOpts(d, m) {
   d.shzPick.innerHTML = "";
   (m.candidates || []).forEach(c => {
@@ -1125,13 +1141,14 @@ function shazamShow(m) {
   if (!m.found) { d.shzPick.hidden = true; shzSay(d, "Shazam: " + (SHZ_ERR[m.error] || "失敗"), true); d.shzStateEl.title = m.msg || ""; return; }
   d.shzLast = m;
   shazamCandOpts(d, m);
-  const name = `${m.title} / ${m.artist}`;
-  d.shzStateEl.title = name;
+  const name = (m.source === "pool" ? "プール: " : "") + (m.artist ? `${m.title} / ${m.artist}` : m.title);
+  d.shzStateEl.title = name + (m.title_en && m.title_en !== m.title ? `（${m.title_en}）` : "");
   if (!(m.candidates || []).length) { shzSay(d, `${name} — 動画が見つからない`, true); return; }
-  if (ytvjEffOpacity(mix, i) > 0.02) {
-    // On air: wait for the VJ.
+  // Not loaded by itself: a deck on air (nothing cuts on stage unasked),
+  // or an answer Shazam gave only once (it can be a cover of the song).
+  if (ytvjEffOpacity(mix, i) > 0.02 || m.confirmed === false) {
     d.shzLoadBtn.hidden = false;
-    shzSay(d, `${name}（放送中: LOAD で替える）`);
+    shzSay(d, `${name}（${m.confirmed === false ? "未確認" : "放送中"}: LOAD で読み込む）`);
     return;
   }
   shzSay(d, name);
@@ -1147,7 +1164,9 @@ async function shazamLoad(i, id, m) {
   d.shzLoadBtn.hidden = true;
   const start = m.pos != null ? Math.max(0, m.pos + (m.rate || 1) * (Date.now() - m.at) / 1000 + lsCalibMs / 1000 + 0.3) : 0;
   d.urlInput.value = "https://www.youtube.com/watch?v=" + id;
+  d._shzLoading = true;
   const loading = loadDeck(i, d.urlInput.value, start);
+  d._shzLoading = false;
   if (lsTarget !== i) { if (lsTarget >= 0) lsRestoreBase(decks[lsTarget]); lsSetTarget(i); }
   await loading;
 }
