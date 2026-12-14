@@ -826,7 +826,7 @@ await tclick("#poolClose");
   const keep = await page.evaluate(() => ({ ids: decks.map(d => d.id), ls: lsTarget }));
   const air = await page.evaluate(() => decks.map((d, i) => typeof ytvjEffOpacity === "function" && ytvjEffOpacity(mix, i) > 0.02));
   const off = air.indexOf(false), on = air.indexOf(true);
-  let okAsk = false, okList = false, okLoad = false, okAir = false, okUnconf = false, okAuto = false, okMiss = false, okRate = false, detail = "";
+  let okAsk = false, okList = false, okLoad = false, okAir = false, okUnconf = false, okAuto = false, okMiss = false, okRate = false, okMore = false, okPick = false, okStar = false, detail = "";
   if (hasShz) {
     bridgeIn.length = 0;
     const idsBefore = await page.evaluate(() => decks.map(d => d.id));
@@ -851,6 +851,7 @@ await tclick("#poolClose");
       await sleep(1100);
       const live = await page.evaluate(n => document.querySelectorAll("#shzList .shz-item")[0].querySelectorAll(".shzDecks button")[n].classList.contains("live"), off);
       okLoad = st.id === "shzcand0001" && st.ls === off && st.pos > 41 && st.pos < 47 && live;
+      okPick = bridgeIn.some(m => m.type === "shazam-pick" && m.id === "shzcand0001" && m.song_title === "Song S" && m.song_artist === "Band" && m.deck === off && m.source === "shazam");
       detail += `load ${JSON.stringify(st)} live=${live}; `;
     }
     if (on >= 0) okAir = await page.evaluate(n => document.querySelectorAll("#shzList .shz-item")[0].querySelectorAll(".shzDecks button")[n].classList.contains("airdeck") && document.querySelectorAll("#shzList .shz-item")[0].querySelectorAll(".shzDecks button")[n].offsetWidth > 0, on);
@@ -861,6 +862,23 @@ await tclick("#poolClose");
     if (r2) bridgeSend({ type: "shazam", deck: null, req: r2.req, found: true, confirmed: false, title: "Maybe", artist: "X", pos: 3, rate: 1, candidates: [{ id: "shzcand0005", title: "X「Maybe」", channel: "X" }] });
     await sleep(250);
     okUnconf = await page.evaluate(() => document.querySelector("#shzStatus").textContent.includes("未確認") && document.querySelectorAll("#shzList .shz-item").length === 1);
+    // a video picked before (the bridge marks it): ★ on its card
+    await page.evaluate(() => shazamList({ title: "P", artist: "Q", confirmed: true, candidates: [{ id: "shzcand0008", title: "x", channel: "c", picked: 2 }, { id: "shzcand0009", title: "y", channel: "c" }] }));
+    okStar = await page.evaluate(() => { const c = document.querySelectorAll("#shzList .shz-item"); return c[0].classList.contains("picked") && c[0].textContent.includes("★") && !c[1].classList.contains("picked"); });
+    // first list at once ("more" follows), then the longer list (update)
+    bridgeIn.length = 0;
+    await tclick("#shzAgain");
+    await sleep(150);
+    const r5 = bridgeIn.find(m => m.type === "shazam");
+    if (r5) bridgeSend({ type: "shazam", deck: null, req: r5.req, found: true, confirmed: true, more: true, title: "Anime Song", artist: "A", pos: 3, rate: 1, candidates: [{ id: "shzcand0006", title: "A「Anime Song」MV", channel: "A" }] });
+    await sleep(200);
+    const step1 = await page.evaluate(() => ({ n: document.querySelectorAll("#shzList .shz-item").length, st: document.querySelector("#shzStatus").textContent }));
+    if (r5) bridgeSend({ type: "shazam", deck: null, req: r5.req, update: true, found: true, confirmed: true, more: false, title: "Anime Song", artist: "A", pos: 4, rate: 1,
+      candidates: [{ id: "shzcand0007", title: "TVアニメ「X」ノンクレジットOP", channel: "公式" }, { id: "shzcand0006", title: "A「Anime Song」MV", channel: "A" }] });
+    await sleep(200);
+    const step2 = await page.evaluate(() => ({ n: document.querySelectorAll("#shzList .shz-item").length, first: document.querySelector("#shzList .shz-item")?.dataset.id, st: document.querySelector("#shzStatus").textContent }));
+    okMore = step1.n === 1 && step1.st.includes("アニメ名でも探しています") && step2.n === 2 && step2.first === "shzcand0007" && !step2.st.includes("探しています");
+    detail += `more ${JSON.stringify(step1)} ${JSON.stringify(step2)}; `;
     bridgeSend({ type: "shazam", deck: null, auto: true, found: true, title: "Auto Song", artist: "A", pos: 5, rate: 1, candidates: [{ id: "shzcand0004", title: "A「Auto Song」", channel: "A" }] });
     await sleep(200);
     const bar = await page.evaluate(() => ({ shown: document.querySelector("#shazamPanel")?.hidden === false, kind: document.querySelector("#shzKind")?.textContent, n: document.querySelectorAll("#shzList .shz-item").length }));
@@ -918,6 +936,9 @@ await tclick("#poolClose");
   check("Shazam: an automatic answer fills the idle panel; D3 loads it", okAuto);
   check("Shazam: no match is said; auto toggle reaches the bridge", okMiss);
   check("Shazam: its rate limit says how long to wait", okRate);
+  check("Shazam: the first videos at once, the longer list (anime's name) replaces them", okMore);
+  check("Shazam: a loaded candidate is reported (kept in shazam-picks.csv)", okPick);
+  check("Shazam: videos picked before are marked ★", okStar);
 }
 
 // DJ BPM (TARGET BPM removed): the bridge measures each MV's BPM and first
@@ -966,12 +987,15 @@ await tclick("#poolClose");
 // the phone; a song from the phone opens the SHAZAM panel ("スマホ").
 {
   const has = await page.evaluate(() => !!document.querySelector("#phoneBtn"));
-  let ok1 = false, ok2 = false, info = null;
+  let ok1 = false, ok2 = false, info = null, noReply = "";
   if (has) {
     bridgeIn.length = 0;
     await page.evaluate(() => document.querySelector("#phoneBtn").click());
     await sleep(150);
     const asked = bridgeIn.some(m => m.type === "phone" && m.on === true);
+    // a bridge that does not answer (older than 0.6.0): the button says so
+    await sleep(3300);
+    noReply = await page.evaluate(() => document.querySelector("#phoneErr").textContent);
     bridgeSend({ type: "phone-info", on: true, urls: ["http://192.168.1.20:28780/phone?k=abc123"], key: "abc123", port: 28780 });
     await sleep(150);
     info = await page.evaluate(() => ({ btn: document.querySelector("#phoneBtn").textContent, url: document.querySelector("#phoneUrl").textContent, shown: !document.querySelector("#phoneUrl").hidden }));
@@ -987,6 +1011,7 @@ await tclick("#poolClose");
   }
   check("phone link: the switch asks the bridge and shows the URL for the phone", ok1, JSON.stringify(info));
   check("phone link: a song from the phone opens the panel (スマホ)", ok2);
+  check("phone link: no answer from the bridge is said (update needed)", noReply.includes("返事がない") && noReply.includes("0.6.0"), noReply);
 }
 
 // A detected song: candidate bar; "→ D2" loads it at the heard position

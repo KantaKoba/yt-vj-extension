@@ -1,4 +1,4 @@
-# LipSync bridge v0.6.0
+# LipSync bridge v0.6.3
 
 DJ が流している音を VJ の PC で聞き取り、MV の「今どこか」を自動で合わせるためのローカルブリッジです。YT-VJ BPM Sync 拡張の LIPSYNC 機能と連携します。仕様は `docs/phase5-lipsync-spec.md` の 9章にあります。
 
@@ -68,6 +68,12 @@ DJ が今かけている曲を、マイクの音から自動で特定するた�
 - プールの「**Shazam 自動**」が ON だと、プールで特定できない曲を自動で調べる（40秒以上の間隔）。結果はプレビューの下に出る。
 - Shazam の窓口は非公式で、ネットが必要。Shazam に登録の無い曲（新しい曲や一部のアニソン）は見つからない。最後に送った音は `shazam-last.wav`（データフォルダ）に残る。詳しくは `docs/shazam-study.md`。
 
+## Shazam の記録（データフォルダ）
+- `shazam-library.json`: 曲ごとの映像の候補（永久。同じ曲は検索しない）。
+- `shazam-picks.csv`: Shazam・スマホで出した候補から読み込んだ動画の記録（永久。Excel で開ける）。前に選んだ動画は次から先頭に「★」で出る。
+- `anime-songs.csv`: 曲とアニメの対応（曲名、アーティスト、アニメ、アニメ(英語)、種類、出どころ）。手で書き足せる。ここにある曲は、アニメ名での検索も最初からするので、候補が早く揃う。検索で見つけた対応は「自動」として足される。
+- `anison.csv`（自分で置く）: anison.info のデータ（アニメの OP/ED、約2万5千件）。ここに置くと、アニソンはアニメ名でも最初から探し、同じアニメの別の曲（別シーズンの OP など）を候補から外す。anison.info のデータなので、GitHub には入れない。
+
 ## 実際の音での確認手順
 
 1. ブリッジを起動し、「LIPSYNC入力」でマイクを選ぶ。「入力レベル」が音楽に合わせて動くか。
@@ -114,6 +120,7 @@ python -B test_bridge_pool.py  # ブリッジ: プールの登録 → 自動検�
 python -B test_shazam.py    # Shazam: 動画の候補の並べ方、問い合わせの間隔、デッキへの返事と LipSync の手がかり
 python -B test_tempo.py     # テンポ: BPM と最初の拍（174 / 128 / 92 BPM の合成音）
 python -B test_phone.py     # スマホ連携: 送られた文の読み取り、鍵、ブリッジ経由で候補が届く
+python -B test_library.py   # 記録: 候補の永久保存、選んだ動画（CSV）、アニメと曲の対応（CSV）
 python -B test_decode.py    # デコード: PyAV だけで読めて、ファイルが閉じられる（Windows で消せる）
 ```
 どちらもネットワークと音声デバイスを使わない。

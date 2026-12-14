@@ -92,6 +92,57 @@ check("a video named by the title's main part matches", "plainmv0001" in [c["id"
 check("2.5D franchise: a live-footage query is made", any("ライブ映像" in q for q, _ in shazam.queries({"title": "Dream Believers", "artist": "蓮ノ空女学院スクールアイドルクラブ", "genre": "Anime"})))
 
 
+# 1b. anime songs: the anime's name read from the first results, then
+# searched (openings/endings are often found only that way); "edit" in
+# "Non-Credit" is not a remix
+bbbb = {"title": "Bling-Bang-Bang-Born", "artist": "Creepy Nuts", "genre": ""}
+first_wave = [
+    {"id": "bbbbmv00001", "title": "Creepy Nuts「Bling-Bang-Bang-Born」×TV Anime「マッシュル-MASHLE-」", "channel": "Creepy Nuts", "duration": 200},
+    {"id": "karaokebbb1", "title": "Bling-Bang-Bang-Born【カラオケ】Onボーカル", "channel": "k", "duration": 200},
+    {"id": "otheranime1", "title": "【陽キャ集団】Bling-Bang-Bang-Born 踊ってみた", "channel": "x", "duration": 200},
+]
+names = shazam.anime_titles(first_wave, bbbb)
+check("anime name from 'TV Anime「X」'; no karaoke or stray names", names == ["マッシュル-MASHLE-"], str(names))
+check("'Non-Credit' is not a remix (no 'edit' penalty)", (shazam.score_entry({"id": "x", "title": "【OSHI NO KO】 Non-Credit Opening", "channel": "TVアニメ【推しの子】公式チャンネル", "duration": 90, "_kind": "nc", "_rank": 0}, match) or 0) >= 18)
+
+
+async def wave_checks():
+    def search(q):
+        if q.startswith("マッシュル"):
+            return [{"id": "bbbbncop001", "title": "TVアニメ「マッシュル-MASHLE-」第2期ノンクレジットOPムービー", "channel": "アニプレックス チャンネル", "duration": 90}]
+        return first_wave
+    parts = []
+    t0 = time.monotonic()
+    out = await shazam.find_videos(dict(bbbb), search, None, on_partial=lambda c, more: parts.append(([x["id"] for x in c], more)))
+    ids = [c["id"] for c in out]
+    check("second wave by the anime's name adds its creditless opening", "bbbbncop001" in ids and parts and parts[0][1] and "bbbbncop001" not in parts[0][0],
+          f"{parts} -> {ids}")
+    sv = shazam.ShazamService(recognize=None, search=search, english=None, motion_fn=None)
+    en, cands, err, final = await sv.candidates({"key": "bbbb", "title": "Bling-Bang-Bang-Born", "artist": "Creepy Nuts", "genre": "", "offset": None, "timeskew": 0.0})
+    later = await final if final else None
+    check("service: the first list at once, the longer one after", final is not None and "bbbbncop001" not in [c["id"] for c in cands]
+          and later and "bbbbncop001" in [c["id"] for c in later[1]], str([c["id"] for c in cands]))
+    # remembered on disk: a new bridge (next event) has the videos at once
+    d = tempfile.mkdtemp(prefix="shz-disk-", dir=TMP)
+    n = []
+
+    def counting(q):
+        n.append(q)
+        return search(q)
+    sv1 = shazam.ShazamService(recognize=None, search=counting, english=None, motion_fn=None, save_dir=d)
+    m = {"key": "bbbb2", "title": "Bling-Bang-Bang-Born", "artist": "Creepy Nuts", "genre": "", "offset": None, "timeskew": 0.0}
+    _, _, _, f1 = await sv1.candidates(dict(m))
+    if f1:
+        await f1
+    k1 = len(n)
+    sv2 = shazam.ShazamService(recognize=None, search=counting, english=None, motion_fn=None, save_dir=d)
+    t1 = time.monotonic()
+    _, c2, _, f2 = await sv2.candidates(dict(m))
+    check("a song's videos are remembered on disk (no search next time)", k1 > 0 and len(n) == k1 and f2 is None
+          and "bbbbncop001" in [c["id"] for c in c2] and time.monotonic() - t1 < 0.1, f"{k1} {len(n)}")
+asyncio.run(wave_checks())
+
+
 # 2. still images
 async def still_checks():
     def search(q):

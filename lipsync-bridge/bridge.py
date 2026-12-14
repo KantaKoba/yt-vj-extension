@@ -50,11 +50,15 @@ WebSocket ws://127.0.0.1:8765 (JSON, field `type`)
     shazam {deck|null, req}       name the song heard from now on
     shazam-auto {on}              ask Shazam by itself when the pool
                                   does not know the song
+    shazam-pick {song_title, song_artist, id, title, deck, source}
+                                  a candidate was loaded (shazam-picks.csv)
   bridge -> console
     shazam-progress {deck, req, sec}   listening (seconds of fresh audio)
     shazam {deck|null, req, auto, found, confirmed, source, title,
-            title_en, artist, pos, rate,
+            title_en, artist, pos, rate, more, update,
             candidates:[{id,title,channel,duration,score,motion}], error}
+        more: a longer list follows (found by the anime's name) as the
+        same answer with update: true
         pos: original-recording seconds of what is heard now (pool: MV)
     shazam-state {on}
   phone link (docs/phone-link.md)
@@ -81,7 +85,7 @@ import shazam
 import tempo
 import tools
 
-BRIDGE_VERSION = "0.6.0"
+BRIDGE_VERSION = "0.6.3"
 
 SPAN_S = 14.0         # audio kept for feature extraction
 LIVE_S = 12.0         # features handed to the matcher
@@ -432,7 +436,7 @@ class Bridge:
         if res.get("found"):
             now = time.monotonic()
             pos = res["pos"] + res["rate"] * (now - res["t"]) if res.get("has_pos") else None
-            out.update(title=res["title"], artist=res["artist"], genre=res.get("genre"), title_en=res.get("title_en"),
+            out.update(title=res["title"], artist=res["artist"], genre=res.get("genre"), title_en=res.get("title_en"), more=bool(res.get("more")),
                        confirmed=bool(res.get("confirmed")), source=res.get("source", "shazam"),
                        pos=round(pos, 3) if pos is not None else None, rate=round(res["rate"], 4),
                        candidates=res.get("candidates") or [])
@@ -452,20 +456,36 @@ class Bridge:
                 "pos": cur["pos"], "t": cur["t"], "rate": cur["rate"], "has_pos": True,
                 "candidates": [{"id": cur["id"], "title": title, "channel": "プール", "score": 99}]}
 
+    async def send_answer(self, res, deck=None, req=None, auto=False):
+        """The answer with the first wave of videos at once; when the
+        anime's name found more, the longer list follows (update)."""
+        final = res.pop("_final", None)
+        msg = self._shazam_msg(res, deck, req, auto)
+        await self.broadcast(msg)
+        if res.get("found") and res.get("source") != "pool":
+            for c in (res.get("candidates") or [])[:2]:
+                asyncio.create_task(self.load_ref(c["id"]))
+        if final is not None:
+            try:
+                en, cands, err = await final
+            except Exception:
+                return
+            res.update(candidates=self.shazam.with_picks(res, cands), more=False, title_en=en or res.get("title_en"))
+            upd = self._shazam_msg(res, deck, req, auto)
+            upd["update"] = True
+            print(f"[lipsync] shazam: {len(cands)} videos with the anime's name")
+            await self.broadcast(upd)
+
     async def shazam_request(self, deck, req):
         res = self._pool_answer()
         if res is None:
             async def progress(sec):
                 await self.broadcast({"type": "shazam-progress", "deck": deck, "req": req, "sec": sec})
             res = await self.shazam.listen(lambda: (self.samples, self.samples_t), progress, self._pool_answer)
-        if res.get("found") and res.get("source") != "pool":
-            # Analyse the likely picks now: LipSync is ready sooner after
-            # the VJ loads one (the console also asks on load).
-            for c in (res.get("candidates") or [])[:2]:
-                asyncio.create_task(self.load_ref(c["id"]))
         print(f"[lipsync] shazam (deck {deck}): " + (f"{res['title']} / {res['artist']} [{res.get('source', 'shazam')}{'' if res.get('confirmed') else ', unconfirmed'}], {len(res.get('candidates') or [])} videos"
                                                     if res.get("found") else f"no result ({res.get('error')}) {res.get('msg') or ''}"))
-        await self.broadcast(self._shazam_msg(res, deck, req))
+        # the likely picks are analysed ahead (LipSync ready sooner)
+        await self.send_answer(res, deck, req)
 
     async def shazam_loop(self):
         """Ask Shazam by itself while the pool does not know the song; a
@@ -495,7 +515,7 @@ class Bridge:
                 continue   # same song as the last suggestion
             self.shazam_auto_last = (key, time.monotonic())
             print(f"[lipsync] shazam (auto): {res['title']} / {res['artist']}")
-            await self.broadcast(self._shazam_msg(res, auto=True))
+            asyncio.create_task(self.send_answer(res, auto=True))
 
     # ---------- phone link ----------
     def _phone_info(self):
@@ -527,15 +547,14 @@ class Bridge:
             except Exception as e:
                 print(f"[lipsync] phone: track {key}: {e}")
         m = {"key": key or f"phone:{title}|{artist}", "title": title, "artist": artist, "genre": "", "offset": None, "timeskew": 0.0}
-        en, cands, err = await self.shazam._videos(m)
+        en, cands, err, final = await self.shazam.candidates(m)
         res = {"found": True, "confirmed": True, "source": "phone", "title": title, "artist": artist, "title_en": en,
-               "pos": 0.0, "t": time.monotonic(), "rate": 1.0, "has_pos": False, "candidates": [dict(c) for c in cands]}
+               "pos": 0.0, "t": time.monotonic(), "rate": 1.0, "has_pos": False, "candidates": cands,
+               "more": final is not None, "_final": final}
         if err:
             res["search_error"] = err
         print(f"[lipsync] phone: {title} / {artist}, {len(cands)} videos")
-        await self.broadcast(self._shazam_msg(res, req="phone"))
-        for c in cands[:2]:
-            asyncio.create_task(self.load_ref(c["id"]))
+        await self.send_answer(res, req="phone")
 
     # ---------- devices ----------
     async def send_devices(self, ws=None, error=None):
@@ -680,6 +699,10 @@ class Bridge:
                     await self.broadcast({"type": "detect-state", "on": self.detect_on})
                 elif t == "shazam":
                     asyncio.create_task(self.shazam_request(m.get("deck"), m.get("req")))
+                elif t == "shazam-pick" and m.get("id"):
+                    # the VJ loaded a candidate: kept for good (shazam-picks.csv)
+                    self.shazam.library.pick(str(m.get("song_title") or ""), str(m.get("song_artist") or ""), str(m["id"]),
+                                             str(m.get("title") or ""), m.get("deck"), str(m.get("source") or "shazam"))
                 elif t == "shazam-auto":
                     self.shazam_auto = bool(m.get("on"))
                     tools.save_settings(shazam_auto=self.shazam_auto)

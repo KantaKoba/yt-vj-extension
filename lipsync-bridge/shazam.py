@@ -22,6 +22,7 @@ find a music video for it on YouTube (docs/shazam-study.md).
 """
 import asyncio
 import io
+import json
 import re
 import time
 import unicodedata
@@ -29,13 +30,15 @@ import wave
 
 import numpy as np
 
+from library import song_key
+
 SR = 16000
 SAMPLE_S = 10.0          # audio sent per automatic request
 MIN_SAMPLE_S = 4.0
 LISTEN_AT_S = (4.0, 7.0, 10.0, 13.0)   # a press: query at these seconds of fresh audio
 LISTEN_MAX_S = 12.0      # longest sample sent
 PREROLL_S = 8.0          # a press also asks about the audio just before it
-CACHE_S = 1800.0         # search results / storyboard checks kept this long
+CACHE_S = 1800.0         # search results / storyboard checks kept this long (memory)
 AGREE_OFFSET_S = 1.5
 AUTO_GAP_S = 90.0
 AUTO_CONFIRM_S = 6.0     # automatic: a second look this long after a match
@@ -279,7 +282,7 @@ def queries(match):
     return out[:10]
 
 
-REMIX = re.compile(r"remix|リミックス|bootleg|mashup|マッシュアップ|nightcore|speed ?up|edit\b", re.I)
+REMIX = re.compile(r"remix|リミックス|bootleg|mashup|マッシュアップ|nightcore|speed ?up|(?<![a-z])edit\b", re.I)   # not the "edit" in "Non-Credit"
 FANSUB = re.compile(r"eng ?sub|歌詞|romaji|ローマ字|中文|字幕|vietsub|sub español|kan/rom", re.I)
 # Usually a still image with the audio: not wanted as a visual.
 STILLISH = re.compile(r"official audio|\baudio\b|lyrics?|リリック|歌詞|visuali[sz]er|full album|試聴|xfd|クロスフェード|crossfade|jacket|ジャケット", re.I)
@@ -313,8 +316,17 @@ def score_entry(e, match):
     official_ch = bool(LABEL.search(ch)) or "official" in ch.lower() or "公式" in ch or by_artist
     # a creditless video titled by the anime only; one that quotes a song
     # name (another season's opening) is not it
+    known = [norm(x) for x in titles(match) + list(match.get("anime") or [])]
+    quoted = [norm(q) for q in re.findall(r"[「『\"“](.+?)[」』\"”]", unicodedata.normalize("NFKC", title))]
+    other_song = any(q and not any(k and (k in q or q in k) for k in known) for q in quoted)
+    # the anime's other songs (anison.info): a video naming one of them is
+    # another opening/ending; one naming no song is trusted only when the
+    # anime has no other song
+    others = [norm(x) for x in match.get("anime_other") or [] if len(norm(x)) >= 3]
+    if others and any(o in nt for o in others) and not t_ok:
+        return None
     nc_ok = (e.get("_kind") == "nc" and e.get("_rank", 9) < 3 and CREDITLESS.search(title) and official_ch
-             and not re.search(r"[「『\"“].+?[」』\"”]", title))
+             and not other_song and not others)
     if not (t_ok or nc_ok):
         return None
     s = 10.0
@@ -348,16 +360,23 @@ def score_entry(e, match):
 
 
 def rank(entries, match, limit=None):
-    seen, out = set(), []
+    """A video found by several queries keeps its best score (a creditless
+    opening may come low in one search and first in another)."""
+    best, out = {}, []
     for e in entries:
         vid = e.get("id")
-        if not vid or len(vid) != 11 or vid in seen:
+        if not vid or len(vid) != 11:
             continue
-        seen.add(vid)
         s = score_entry(e, match)
-        if s is not None:
-            out.append({"id": vid, "title": e.get("title") or "", "channel": e.get("channel") or e.get("uploader") or "",
-                        "duration": e.get("duration"), "score": s, "order": len(out)})
+        if s is None:
+            continue
+        if vid in best:
+            if s > best[vid]["score"]:
+                best[vid]["score"] = s
+            continue
+        best[vid] = {"id": vid, "title": e.get("title") or "", "channel": e.get("channel") or e.get("uploader") or "",
+                     "duration": e.get("duration"), "score": s, "order": len(out)}
+        out.append(best[vid])
     out.sort(key=lambda c: (-c["score"], c["order"]))
     for c in out:
         del c["order"]
@@ -374,34 +393,27 @@ def ytsearch(query, n=SEARCH_N):
 
 
 def motion(video_id):
-    """How much the picture changes, from YouTube's storyboard (a sheet of
-    small thumbnails taken through the video): the median difference
-    between neighbouring thumbnails. A still image (jacket + audio) gives
-    about 3, a music video, an anime opening or live footage 40-90.
+    """How much the picture changes: YouTube keeps three frames of every
+    video (thumbnails 1/2/3.jpg, taken at about 1/4, 1/2 and 3/4 of it);
+    the median difference between them. Measured: a still image (jacket
+    + audio, lyric slides) 2-3; music videos, anime openings, live
+    footage 30-120. Three small images (~0.5s) instead of the storyboard
+    via the YouTube player (~2.5s), and no player request at all.
     None when it cannot be told."""
+    import concurrent.futures
     import urllib.request
     import av
-    import yt_dlp
-    import tools
-    with yt_dlp.YoutubeDL(tools._ydl_opts(skip_download=True, noplaylist=True)) as ydl:
-        info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False)
-    sbs = sorted((f for f in info.get("formats", []) if str(f.get("format_id", "")).startswith("sb") and f.get("fragments")),
-                 key=lambda f: f.get("width") or 0)
-    if not sbs:
-        return None
-    sb = sbs[len(sbs) // 2]
-    frs = sb["fragments"]
-    url = frs[len(frs) // 2]["url"]
-    data = urllib.request.urlopen(url, timeout=8).read()
-    with av.open(io.BytesIO(data)) as c:
-        img = next(c.decode(video=0)).to_ndarray(format="gray").astype(np.float32)
-    rows, cols = int(sb.get("rows") or 1), int(sb.get("columns") or 1)
-    h, w = img.shape[0] // rows, img.shape[1] // cols
-    tiles = [img[r * h:(r + 1) * h, c * w:(c + 1) * w] for r in range(rows) for c in range(cols)]
-    tiles = [t for t in tiles if t.std() > 2]          # black padding at the end
-    if len(tiles) < 3:
-        return None
-    return float(np.median([np.abs(tiles[i] - tiles[i + 1]).mean() for i in range(len(tiles) - 1)]))
+
+    def img(k):
+        data = urllib.request.urlopen(f"https://i.ytimg.com/vi/{video_id}/{k}.jpg", timeout=5).read()
+        with av.open(io.BytesIO(data)) as c:
+            return next(c.decode(video=0)).to_ndarray(format="gray").astype(np.float32)
+    with concurrent.futures.ThreadPoolExecutor(3) as ex:
+        ims = list(ex.map(img, (1, 2, 3)))
+    h = min(i.shape[0] for i in ims)
+    w = min(i.shape[1] for i in ims)
+    ims = [i[:h, :w] for i in ims]
+    return float(np.median([np.abs(ims[x] - ims[y]).mean() for x, y in ((0, 1), (1, 2), (0, 2))]))
 
 
 _motion_cache = {}
@@ -420,32 +432,106 @@ def cached_motion(fn):
     return wrapped
 
 
-async def find_videos(match, search=ytsearch, motion_fn=motion, limit=LIMIT):
-    qs = queries(match)
+GENERIC = re.compile(r"^(?:official|music ?video|mv|pv|op|ed|opening|ending|ノンクレジット|non-?credit|creditless|full|tv ?size|"
+                     r"lyric|lyrics|live|ライブ|映像|主題歌|オープニング|エンディング|テーマ|theme|anime|アニメ|tvアニメ|ver\.?)$", re.I)
+
+
+def anime_titles(entries, match):
+    """Anime a song belongs to, read from the first search results:
+    official anime channels title their videos by the anime
+    (「【推しの子】ノンクレジットOP」, "【OSHI NO KO】 OP Theme “Idol”",
+    「TVアニメ『呪術廻戦』…」). From results that name the song (or are
+    creditless/opening videos), the bracketed names other than the song
+    and the artist; most frequent first."""
+    names = {}
+    song_keys = [norm(t) for t in titles(match)]
+    artist = norm(match.get("artist") or "")
+    for e in entries:
+        t = unicodedata.normalize("NFKC", e.get("title") or "")
+        nt = norm(t)
+        about_song = any(k and k in nt for k in song_keys)
+        if not about_song:
+            continue
+        # "TVアニメ「X」" / "TV Anime「X」" says it outright; other brackets
+        # count only on an opening/ending/creditless video
+        explicit = re.findall(r"(?:TV ?アニメ|テレビアニメ|TV ?Anime|アニメ)\s*[「『【]([^」』】]{2,40})[」』】]", t, re.I)
+        found = [(x, 2) for x in explicit]
+        if OPED.search(t) or CREDITLESS.search(t):
+            found += [(next(x for x in g if x), 1) for g in re.findall(r"【([^】]{2,40})】|『([^』]{2,40})』", t)]
+        for name, weight in found:
+            name = name.strip()
+            name = re.sub(r"^(?:TVアニメ|テレビアニメ|アニメ|劇場版)\s*", "", name).strip("『』「」 ")
+            nn = norm(name)
+            if (len(nn) < 2 or GENERIC.match(name) or nn in song_keys or (artist and artist in nn)
+                    or any(k and k in nn for k in song_keys) or EXCLUDE.search(name) or LIVE.search(name)
+                    or CREDITLESS.search(name) or OPED.search(name) or OFFICIAL.search(name)
+                    or re.search(r"歌詞|lyrics?|full|ver\.?|翻譯|翻訳|sub|\d{4}", name, re.I)):
+                continue
+            names[name] = names.get(name, 0) + weight
+    # said outright once, or seen on two videos: a stray name is not used
+    return [n for n, w in sorted(names.items(), key=lambda kv: -kv[1]) if w >= 2][:2]
+
+
+def anime_queries(names, match):
+    out = []
+    for n in names:
+        out += [(f"{n} ノンクレジット", "nc"), (f"{n} OP ED {match['title']}", "")]
+    return out
+
+
+async def _search_all(qs, search):
     results = await asyncio.gather(*[asyncio.to_thread(search, q) for q, _ in qs], return_exceptions=True)
     entries = []
     for (q, kind), r in zip(qs, results):
         if isinstance(r, list):
             for k, e in enumerate(r):
                 entries.append(dict(e, _kind=kind, _rank=k))
-    ranked = rank(entries, match)
+    return entries
+
+
+async def _moving(ranked, motion_fn, limit):
+    """Drop still images among the best few (checked side by side)."""
     if motion_fn is None:
         return ranked[:limit]
-    # Drop still images among the best few (checked side by side).
     top = ranked[:CHECK_N]
     mf = cached_motion(motion_fn)
-    ms = await asyncio.gather(*[asyncio.wait_for(asyncio.to_thread(mf, c["id"]), 12) for c in top], return_exceptions=True)
+    ms = await asyncio.gather(*[asyncio.wait_for(asyncio.to_thread(mf, c["id"]), 8) for c in top], return_exceptions=True)
     out = []
     for c, m in zip(top, ms):
         m = m if isinstance(m, float) else None
         if m is not None and m < STILL_MOTION:
             continue
-        c["motion"] = None if m is None else round(m, 1)
+        c = dict(c, motion=None if m is None else round(m, 1))
         if m is None:
             c["score"] -= 2   # unknown: below the ones seen moving
         out.append(c)
     out.sort(key=lambda c: -c["score"])
     return out[:limit]
+
+
+async def find_videos(match, search=ytsearch, motion_fn=motion, limit=LIMIT, on_partial=None, known_anime=None):
+    """Two waves: the song's own queries, then - when the results show the
+    song belongs to an anime - queries by the anime's name (openings and
+    endings are often only found that way). on_partial(candidates, more)
+    gets the first wave's list as soon as it is ready. known_anime (from
+    anime-songs.csv): its queries go into the first wave, no second wave."""
+    if known_anime:
+        match["anime"] = list(known_anime)
+        entries = await _search_all(queries(match) + anime_queries(known_anime, match), search)
+        out = await _moving(rank(entries, dict(match, genre=match.get("genre") or "Anime")), motion_fn, limit)
+        if on_partial:
+            on_partial(out, False)
+        return out
+    entries = await _search_all(queries(match), search)
+    first = await _moving(rank(entries, match), motion_fn, limit)
+    names = anime_titles(entries, match)
+    match["anime"] = names
+    if on_partial:
+        on_partial(first, bool(names))
+    if not names:
+        return first
+    entries += await _search_all(anime_queries(names, match), search)
+    return await _moving(rank(entries, dict(match, genre=match.get("genre") or "Anime")), motion_fn, limit)
 
 
 # ---------- service ----------
@@ -485,6 +571,8 @@ class ShazamService:
         self.backoff = AUTO_GAP_S
         self.videos = {}           # track key -> (Task of (title_en, candidates), time)
         self.budget = budget or Budget(clock=clock)
+        from library import Library
+        self.library = Library(save_dir)
         self.english_cache = {}    # track key -> (title_en, artist_en)
         self.last_press = -1e9
 
@@ -532,29 +620,91 @@ class ShazamService:
         self.english_cache[key] = out
         return out
 
-    async def _find(self, m):
+    async def _find(self, m, part):
         en, en_a = await self._english(m["key"])
+        mm = dict(m, title_en=en, artist_en=en_a)
+        known = self.library.anime_for(titles(mm), m["artist"])
+        if known:
+            mm["anime_other"] = self.library.other_songs(known, m["title"])
         try:
-            cands = await find_videos(dict(m, title_en=en, artist_en=en_a), self.search, self.motion_fn)
-            return en, cands, None
+            cands = await find_videos(mm, self.search, self.motion_fn, on_partial=part, known_anime=known)
         except Exception as e:
             return en, [], f"{type(e).__name__}: {e}"[-200:]
+        m["anime"] = mm.get("anime") or []
+        if not known and m["anime"]:
+            self.library.learn_anime(m["title"], m["artist"], m["anime"])
+        return en, cands, None
 
     def _videos(self, m):
-        """The search for this song: started once, shared, kept CACHE_S."""
+        """The search for this song: started once, shared, kept CACHE_S in
+        memory and for good in shazam-library.json (the same songs come
+        back at the next event: their videos are there at once).
+        Returns (final task, first-wave future)."""
+        from library import song_key
+        lib = self.library.get_videos(song_key(m["title"], m["artist"]))
+        if lib and lib.get("cands") and m["key"] not in self.videos:
+            loop = asyncio.get_running_loop()
+            task, first = loop.create_future(), loop.create_future()
+            task.set_result((lib.get("title_en", ""), lib["cands"], None))
+            first.set_result(None)
+            self.videos[m["key"]] = (task, self.clock(), first)
+            return task, first
         hit = self.videos.get(m["key"])
         if hit and (self.clock() - hit[1] < CACHE_S) and not (hit[0].done() and not hit[0].result()[1]):
-            return hit[0]
-        task = asyncio.ensure_future(self._find(m))
-        self.videos[m["key"]] = (task, self.clock())
-        return task
+            return hit[0], hit[2]
+        first = asyncio.get_running_loop().create_future()
+
+        def part(cands, more):
+            if not first.done():
+                first.set_result((cands, more))
+        task = asyncio.ensure_future(self._find(m, part))
+        task.add_done_callback(lambda t: first.done() or first.set_result(None))
+
+        def keep(t):
+            if not t.cancelled() and t.exception() is None:
+                en, cands, err = t.result()
+                if not err:
+                    self.library.put_videos(song_key(m["title"], m["artist"]), m["title"], m["artist"], en,
+                                            m.get("anime"), cands)
+        task.add_done_callback(keep)
+        self.videos[m["key"]] = (task, self.clock(), first)
+        return task, first
+
+    def with_picks(self, m, cands):
+        """Videos the VJ picked for this song before come first, marked."""
+        picked = self.library.picked(m["title"], m["artist"])
+        out = []
+        for c in cands:
+            c = dict(c)
+            n = picked.get(c["id"], 0)
+            if n:
+                c["picked"] = n
+                c["score"] = c.get("score", 0) + 20 + n
+            out.append(c)
+        out.sort(key=lambda c: -c.get("score", 0))
+        return out
+
+    async def candidates(self, m):
+        """As soon as the first wave is ready: (title_en, candidates, error,
+        final task or None). The final task (more candidates found by the
+        anime's name) is returned only while it still runs."""
+        task, first = self._videos(m)
+        got = await first
+        if got is None or task.done():
+            en, cands, err = await task
+            return en, self.with_picks(m, cands), err, None
+        cands, more = got
+        en = self.english_cache.get(m["key"], ("", ""))[0]
+        return en, self.with_picks(m, cands), None, (task if more else None)
 
     async def _answer(self, m, t0, confirmed):
         rate = 1.0 + m["timeskew"] if abs(m["timeskew"]) < 0.12 else 1.0
         out = {"found": True, "confirmed": confirmed, "title": m["title"], "artist": m["artist"], "genre": m["genre"],
                "pos": (m["offset"] or 0.0), "t": t0, "rate": rate, "has_pos": m["offset"] is not None}
-        en, cands, err = await self._videos(m)
-        out["title_en"], out["candidates"] = en, [dict(c) for c in cands]
+        en, cands, err, final = await self.candidates(m)
+        out["title_en"], out["candidates"] = en, cands
+        out["more"] = final is not None
+        out["_final"] = final      # the caller sends the longer list when it is ready
         if err:
             out["search_error"] = err
         return out
