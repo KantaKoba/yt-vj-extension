@@ -357,10 +357,25 @@ input.auto{border-style:dashed}
 .diagLayer .ghostTxt{font-family:var(--font-big),var(--font-display),sans-serif;font-size:150px;fill:none;stroke:rgba(var(--dg),.09);stroke-width:1.5;letter-spacing:.04em}
 .diagLayer .rule path{stroke:rgba(var(--dg),.18);stroke-width:1}
 .diagLayer .microTxt{font-family:var(--font-micro),monospace;font-size:9px;letter-spacing:.2em;fill:rgba(var(--dg),.35)}
-/* barcode: small, at the right end of the status strip */
-.stripCode{display:inline-flex;align-items:center;gap:6px;opacity:.45}
-.stripCode .barcode{height:12px;width:70px}
-.stripCode .micro{font-size:8px}
+/* barcode: the very top-right corner of the screen, quiet */
+header{position:relative}
+.headCode{position:absolute;top:8px;right:22px;display:inline-flex;align-items:center;gap:8px;opacity:.5;pointer-events:none}
+.headCode .barcode{height:14px;width:90px}
+.headCode .micro{font-size:8px}
+/* a fourth colour, for ornament and secondary labels only (lime stays
+   the one colour of things to press). Signal orange, as in the
+   references "OFF-GRID" and "The Grid Is Lying"; .acc2-blue tries
+   the electric blue of "Plan/Do/Check" instead. */
+:root{--accent2:#ff6a1f;--accent2-rgb:255,106,31}
+body.acc2-blue{--accent2:#3d6bff;--accent2-rgb:61,107,255}
+.secIdx,.deckIdx{color:rgba(var(--accent2-rgb),.75)}
+.statusStrip b,.sec-label b,.sysHead b,.mixHead b{color:var(--accent2)}
+.diagLayer .radar{stroke:rgba(var(--accent2-rgb),.28)}
+.diagLayer .rule path{stroke:rgba(var(--accent2-rgb),.35)}
+.diagLayer .microTxt{fill:rgba(var(--accent2-rgb),.55)}
+.diagLayer .spk use:nth-child(2),.diagLayer .spk use:nth-child(4){fill:rgba(var(--accent2-rgb),.6)}
+.diagLayer .ghostTxt{stroke:rgba(var(--accent2-rgb),.16)}
+.headCode .micro{color:var(--accent2)}
 header{gap:14px;padding:12px 22px}
 .head-btns{gap:10px}
 .btnGroup{display:inline-flex;border:1px solid var(--line-hi)}
