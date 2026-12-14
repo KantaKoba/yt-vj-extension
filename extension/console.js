@@ -115,7 +115,7 @@ function makeDeck(i) {
     <div class="row">BPM <input type="number" step="0.1" value="140">
       <button data-act="tapbpm" title="拍に合わせて連打するとBPMを測る">TAP BPM</button>
       Rate <span class="rate">-</span>
-      <button data-act="sync" title="Target BPMに速度を合わせて位相を揃える">SYNC</button>
+      <button data-act="sync" title="DJ BPM に速度を合わせ、LipSync のデッキの拍に揃える（汎用の VJ 映像用）">SYNC</button>
       <button data-act="tapsync" title="拍の頭で押すと、そこを小節頭として位相を合わせる">TAP SYNC</button>
       <span class="beatInd" title="今の拍（左端が1拍目）"><i class="b1"></i><i></i><i></i><i></i></span>
       <button data-act="beatreset" title="押した瞬間を1拍目にする（シーク・速度変更はしない）">拍リセット</button></div>
@@ -1494,9 +1494,10 @@ function pvDrawDeck(ctx, d, i, W, H) {
   // An identity FX still costs a filter pass per draw; skip it.
   const plain = !fx.hue && (fx.sat == null || fx.sat === 100) && !fx.invert && !fx.mono && !(fx.blend || "").startsWith("chroma");
   try { ctx.filter = plain ? "none" : ytvjFxFilterFull(fx, i); } catch (e) { ctx.filter = "none"; }
-  // Cover-fit, then zoom/mirror/crop around the center (the output
-  // stage crops by oversizing the frame; 1.12 approximates it here).
-  const scale = Math.max(W / sw, H / sh) * (fx.zoom || 1) * (crop ? 1.12 : 1);
+  // Fit the whole frame, as the output's YouTube player does (it
+  // letterboxes; UI crop only moves its title bar and controls out of
+  // view, the picture is not enlarged), then zoom/mirror.
+  const scale = Math.min(W / sw, H / sh) * (fx.zoom || 1);
   ctx.translate(W / 2, H / 2);
   ctx.scale(scale * (fx.mirror ? -1 : 1), scale);
   ctx.drawImage(src, -sw / 2, -sh / 2);
@@ -1614,6 +1615,8 @@ function applyPreviewState() {
 }
 $("#previewBtn").onclick = () => {
   previewOn = !previewOn;
+  // preview off: its space goes to the layer stack (larger faders)
+  document.body.classList.toggle("pvOff", !previewOn);
   $("#previewBtn").textContent = previewOn ? "プレビュー ON" : "プレビュー OFF";
   $("#previewBtn").classList.toggle("active", previewOn);
   $("#previewBox").style.display = previewOn ? "" : "none";

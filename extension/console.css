@@ -339,3 +339,52 @@ input.auto{border-style:dashed}
 #phoneUrl[hidden]{display:none}
 .shz-item.picked{border-color:var(--accent)}
 .shz-item.picked .ch{color:var(--accent)}
+
+/* ---- UI tidy-up (2026-12-14): fewer small labels, calmer read-outs,
+   frequent controls larger; regular spacing. Decorative / passive
+   elements are hidden here (kept in the page for their read-outs). ---- */
+.statusStrip,.pvHead .micro,.pvFoot,.mixHead .micro:last-child,.mixFoot,.sec-label,
+.deckGhost,.deckIdx,.vlabel,.dlbl,.deckInfo,main section>.hint,.logoBlock .micro{display:none!important}
+.bgGrid,.diagLayer{opacity:.35}
+header{gap:14px;padding:12px 22px}
+.head-btns{gap:10px}
+.btnGroup{display:inline-flex;border:1px solid var(--line-hi)}
+.btnGroup button{border:0;border-left:1px solid var(--line);border-radius:0}
+.btnGroup button:first-child{border-left:0}
+.utilGroup button{font-size:11px;min-height:28px;padding:3px 9px;color:var(--muted)}
+#blackoutBtn{border-color:var(--warn);color:var(--warn);font-weight:700}
+#blackoutBtn.active{background:var(--warn);color:#000}
+/* program row: preview | layer stack (+ a quiet status below it) */
+#programRow{gap:22px;padding:16px 22px 6px}
+.pvHead{margin:0 0 6px}
+.progSide{flex-direction:column;flex-wrap:nowrap;gap:12px}
+#mixer{align-self:stretch;padding:12px 16px}
+.mixHead{margin-bottom:4px}
+.mch{grid-template-columns:96px minmax(140px,1fr) 62px 130px 70px auto auto;padding:8px 0}
+.mch input[type=range]{height:22px}
+/* system status: small and dim, one line of facts */
+.sysPanel{flex:0 0 auto;min-width:0;padding:6px 10px;border-left:2px solid var(--line);background:rgba(10,10,12,.6);gap:4px;opacity:.75}
+.sysPanel .ghostNum,.sysPanel .sysFoot,.sysPanel>div:has(#sysMeter),.sysPanel .sysHead .secIdx{display:none!important}
+.sysPanel .sysHead .micro{font-size:9px}
+.sysPanel .sysTable{display:grid;grid-template-columns:repeat(4,max-content max-content);gap:3px 12px;font-size:11px;white-space:nowrap}
+.sysPanel .sysTable dt{font-size:9px;letter-spacing:.12em;color:var(--muted);text-transform:uppercase}
+.sysPanel .sysTable dd{margin:0;font-size:11px}
+/* decks: the controls used most are larger */
+.deck{padding:12px 14px}
+.deck h3{margin-bottom:8px}
+.deck h3 .dnum{font-size:26px}
+.deck .title{font-size:14px;min-height:18px}
+.deck .transport button{min-height:38px;font-size:14px}
+.deck .transport [data-act="toggle"]{min-width:64px;font-size:18px;border-color:var(--accent);background:var(--accent);color:#000}
+.deck .loadbtn{min-height:36px;padding:0 18px}
+/* preview off: the layer stack takes its place, larger */
+body.pvOff #previewBox{display:none}
+body.pvOff #programRow{grid-template-columns:minmax(0,1fr)}
+body.pvOff .progSide{flex-direction:row;align-items:stretch}
+body.pvOff #mixer{flex:1 1 auto}
+body.pvOff .mch{grid-template-columns:130px minmax(260px,1fr) 80px 150px 80px auto auto;padding:14px 0}
+body.pvOff .mch .lnum{font-size:30px}
+body.pvOff .mch input[type=range]{height:30px}
+body.pvOff .mch button{min-height:38px;padding:4px 14px;font-size:13px}
+body.pvOff .sysPanel{flex:0 0 300px}
+body.pvOff .sysPanel .sysTable{grid-template-columns:auto 1fr}
