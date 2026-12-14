@@ -1401,6 +1401,20 @@ v6.13.2 にはポートの修正が入っている（main の zip の中身は�
   - プレビューの下に「SHAZAM ▸」の欄、プールに「Shazam 自動」を置いた。
 - 不具合の修正: 聞こえている位置で読み込んだデッキが、最初の再生で 0:00 に戻っていた（プールの → Dn も同じ）。
 
+## v6.14.0 のリリース（Claude が実施）
+
+助手ちゃん（muse）が使えないため、ユーザーの指示（「v6.14.0でリリースして」）で Claude が main にリリースした。最初の取り決め（main には push しない）の、ユーザーが認めた例外。
+
+- これまでのリリースと同じ形にした。
+  - main が受け取ってきた種類のファイルだけを入れた。
+    - `lipsync-bridge/`（新しく `shazam.py`、`test_shazam.py`、`test_decode.py`）
+    - `.github/workflows/lipsync-bridge.yml`
+    - `tests/ext-test.mjs`、`tests/mock-embed.html`
+    - `docs/claude-spec-v2-log.md`、`docs/release-check-next.md`、`docs/shazam-study.md`
+  - `version.txt` と拡張の zip（`manifest.json` の版を 6.14.0 にしたもの）。Y1 フォントは入れない。
+  - 1回のコミットにまとめた。
+- 間違ってコミットしていた `lipsync-bridge/__pycache__/` を外し、`.gitignore` に足した。
+
 ## 変更履歴
 | 日付 | コミット | 内容 |
 |---|---|---|
@@ -1448,3 +1462,4 @@ v6.13.2 にはポートの修正が入っている（main の zip の中身は�
 | 2026-12-14 | `3d8f693` | Shazam 連携の検討（docs/shazam-study.md） |
 | 2026-12-14 | `4c07d74` | プールの取得失敗の原因（Windows で開いたままのファイル）と、そのテスト |
 | 2026-12-14 | `e649615` | Shazam 連携（S1〜S3、各デッキの SHAZAM、自動、アニソン向けの並べ方、LipSync の手がかり）。読み込んだ位置が最初の再生で 0:00 に戻る不具合の修正。テスト（Python 15項目、拡張4項目）|
+| 2026-12-14 | （main） | Release v6.14.0（Claude が実施）|
