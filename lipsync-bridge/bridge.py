@@ -46,7 +46,7 @@ WebSocket ws://127.0.0.1:8765 (JSON, field `type`)
     detect {id, title, pos, rate, score} | detect {id: null}
         pos: MV seconds of what is heard now; sent about every second
     console -> bridge (Shazam, docs/shazam-study.md)
-    shazam {deck, req}            name the song heard from now on
+    shazam {deck|null, req}       name the song heard from now on
     shazam-auto {on}              ask Shazam by itself when the pool
                                   does not know the song
   bridge -> console
@@ -74,7 +74,7 @@ import native
 import shazam
 import tools
 
-BRIDGE_VERSION = "0.5.1"
+BRIDGE_VERSION = "0.5.3"
 
 SPAN_S = 14.0         # audio kept for feature extraction
 LIVE_S = 12.0         # features handed to the matcher
@@ -387,7 +387,7 @@ class Bridge:
     # ---------- Shazam ----------
     def _shazam_msg(self, res, deck=None, req=None, auto=False):
         out = {"type": "shazam", "deck": deck, "req": req, "auto": auto, "found": bool(res.get("found")),
-               "error": res.get("error"), "msg": res.get("msg") or res.get("search_error")}
+               "error": res.get("error"), "retry": res.get("retry"), "msg": res.get("msg") or res.get("search_error")}
         if res.get("found"):
             now = time.monotonic()
             pos = res["pos"] + res["rate"] * (now - res["t"]) if res.get("has_pos") else None
@@ -416,7 +416,12 @@ class Bridge:
         if res is None:
             async def progress(sec):
                 await self.broadcast({"type": "shazam-progress", "deck": deck, "req": req, "sec": sec})
-            res = await self.shazam.listen(lambda: (self.samples, self.samples_t), progress)
+            res = await self.shazam.listen(lambda: (self.samples, self.samples_t), progress, self._pool_answer)
+        if res.get("found") and res.get("source") != "pool":
+            # Analyse the likely picks now: LipSync is ready sooner after
+            # the VJ loads one (the console also asks on load).
+            for c in (res.get("candidates") or [])[:2]:
+                asyncio.create_task(self.load_ref(c["id"]))
         print(f"[lipsync] shazam (deck {deck}): " + (f"{res['title']} / {res['artist']} [{res.get('source', 'shazam')}{'' if res.get('confirmed') else ', unconfirmed'}], {len(res.get('candidates') or [])} videos"
                                                     if res.get("found") else f"no result ({res.get('error')}) {res.get('msg') or ''}"))
         await self.broadcast(self._shazam_msg(res, deck, req))

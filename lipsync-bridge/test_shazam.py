@@ -7,9 +7,16 @@ storyboard check are faked).
 2. still images: candidates whose storyboard does not move are dropped
 3. a press listens from the press: answers only when two looks agree
    (a one-off cover match is not taken); a lone answer is offered as
-   unconfirmed; stopped audio is reported; a second press joins
+   unconfirmed; stopped audio is reported; a second press joins.
+   Faster: the pre-roll (8s before the press) can confirm at the first
+   look; the search starts on the first answer and is reused for the
+   same song; the pool answers as soon as it knows the song
 4. automatic: a match is shown only after a second look agrees
-5. bridge over WebSocket: progress, answer to the pressing deck, the
+5. Shazam's rate limit (about 3 recognitions a minute, HTTP 429): our own
+   count stops before it; a refusal is not retried and quiets the bridge
+   for the cool-down; automatic looks leave room for a press; the
+   English title is remembered and skipped when requests are short
+6. bridge over WebSocket: progress, answer to the pressing deck, the
    LipSync hint; a pool song is answered at once from the pool
 Run: python -B test_shazam.py
 """
@@ -129,7 +136,7 @@ FAST = (0.2, 0.4, 0.6, 0.8)
 
 async def service_checks():
     rec, calls = fake([("1", "Song", 61.5), ("1", "Song", 61.6)])
-    sv = shazam.ShazamService(recognize=rec, search=search, english=None, motion_fn=None, listen_at=FAST)
+    sv = shazam.ShazamService(recognize=rec, search=search, english=None, motion_fn=None, listen_at=FAST, preroll=0)
     prog = []
 
     async def p(sec):
@@ -139,24 +146,95 @@ async def service_checks():
           res["found"] and res["confirmed"] and res["title"] == "Song" and len(calls) == 2 and calls[0] < calls[1] <= 0.6 and len(prog) == 2,
           f"calls={calls} prog={prog}")
     rec, calls = fake([("9", "Cover of Song", 147.8), ("1", "Song", 61.5), ("1", "Song", 61.5)])
-    sv = shazam.ShazamService(recognize=rec, search=search, english=None, motion_fn=None, listen_at=FAST)
+    sv = shazam.ShazamService(recognize=rec, search=search, english=None, motion_fn=None, listen_at=FAST, preroll=0)
     res = await sv.listen(Mic())
     check("a one-off cover match is not taken", res["found"] and res["confirmed"] and res["title"] == "Song", res.get("title"))
     rec, calls = fake([None, ("1", "Song", 61.5), None, None])
-    sv = shazam.ShazamService(recognize=rec, search=search, english=None, motion_fn=None, listen_at=FAST)
+    sv = shazam.ShazamService(recognize=rec, search=search, english=None, motion_fn=None, listen_at=FAST, preroll=0)
     res = await sv.listen(Mic())
-    check("a lone answer is offered as unconfirmed", res["found"] and not res["confirmed"] and len(calls) == 4)
+    check("a lone answer is offered as unconfirmed (within the 3-request budget)", res["found"] and not res["confirmed"] and len(calls) == shazam.RATE_N, f"calls={len(calls)}")
     rec, calls = fake([("1", "Song", 61.5)])
-    sv = shazam.ShazamService(recognize=rec, search=search, english=None, motion_fn=None, listen_at=FAST)
+    sv = shazam.ShazamService(recognize=rec, search=search, english=None, motion_fn=None, listen_at=FAST, preroll=0)
     mic = Mic()
     mic.stopped_at = time.monotonic() - 3.0
     res = await sv.listen(mic)
     check("audio that stopped coming is reported (not an old answer)", res == {"found": False, "error": "noaudio"} and not calls)
     rec, calls = fake([("1", "Song", 61.5), ("1", "Song", 61.5)])
-    sv = shazam.ShazamService(recognize=rec, search=search, english=None, motion_fn=None, listen_at=FAST)
+    sv = shazam.ShazamService(recognize=rec, search=search, english=None, motion_fn=None, listen_at=FAST, preroll=0)
     m = Mic()
     r1, r2 = await asyncio.gather(sv.listen(m), sv.listen(m))
     check("a second press during a listening joins it", r1["title"] == r2["title"] == "Song" and len(calls) == 2, f"calls={len(calls)}")
+    # pre-roll: the 8s before the press agree with the first look -> done
+    rec, calls = fake([("1", "Song", 50.0), ("1", "Song", 58.0)])
+    searched = []
+
+    def search_logged(q):
+        searched.append(time.monotonic())
+        return search(q)
+    sv = shazam.ShazamService(recognize=rec, search=search_logged, english=None, motion_fn=None, listen_at=FAST)
+    t_press = time.monotonic()
+    res = await sv.listen(Mic())
+    check("pre-roll: the audio before the press confirms at the first look", res["found"] and res["confirmed"] and calls[0] == 8.0 and len(calls) == 2, f"calls={calls}")
+    check("video search starts on the first answer (before confirmation)", searched and min(searched) - t_press < 0.2, f"{(min(searched) - t_press) if searched else None}")
+    n_search = len(searched)
+    rec2, calls2 = fake([("1", "Song", 50.0), ("1", "Song", 58.0)])
+    sv.recognize = rec2
+    await sv.listen(Mic())
+    check("the same song again: search results reused", len(searched) == n_search, f"{n_search} -> {len(searched)}")
+    # the pool learns the song while Shazam listens: its answer at once
+    rec, calls = fake([None])
+    sv = shazam.ShazamService(recognize=rec, search=search, english=None, motion_fn=None, listen_at=(5.0, 9.0), preroll=0)
+    t1 = time.monotonic()
+    pool_ans = {"found": True, "source": "pool", "title": "Pool Song"}
+    res = await sv.listen(Mic(), pool=lambda: pool_ans if time.monotonic() - t1 > 0.5 else None)
+    check("pool answers during the listening, at once", res is pool_ans and time.monotonic() - t1 < 1.5)
+    # Shazam's limit (about 3 a minute, measured): our own count stops first
+    rec, calls = fake([None])
+    sv = shazam.ShazamService(recognize=rec, search=search, english=None, motion_fn=None, listen_at=FAST, preroll=0)
+    await sv.listen(Mic())
+    n1 = len(calls)
+    res = await sv.listen(Mic())
+    check("budget used up: a press says to wait, sends nothing", n1 == shazam.RATE_N and len(calls) == n1 and res["error"] == "rate" and 0 < res["retry"] <= shazam.RATE_W,
+          f"{n1} {len(calls)} {res}")
+
+    async def refused(x):
+        calls.append(1)
+        raise shazam.RateLimited("429")
+    calls = []
+    sv = shazam.ShazamService(recognize=refused, search=search, english=None, motion_fn=None, listen_at=FAST, preroll=0)
+    r1 = await sv.listen(Mic())
+    r2 = await sv.listen(Mic())
+    check("Shazam refuses (429): no retries, then quiet for the cool-down", r1["error"] == "rate" and r2["error"] == "rate" and len(calls) == 1
+          and r2["retry"] >= shazam.RATE_COOLDOWN_S - 2, f"calls={len(calls)} {r1} {r2}")
+    clock = [1000.0]
+    sv = shazam.ShazamService(recognize=rec, search=search, english=None, motion_fn=None, clock=lambda: clock[0])
+    due0 = sv.auto_due()
+    sv.last_press = clock[0]
+    due1 = sv.auto_due()
+    clock[0] += shazam.AUTO_AFTER_PRESS_S + 1
+    sv.budget.take()
+    due2 = sv.auto_due()
+    clock[0] += shazam.RATE_W + 1
+    due3 = sv.auto_due()
+    b = shazam.Budget(clock=lambda: clock[0])
+    b.refused(); w1 = b.wait()
+    clock[0] += w1 + 1
+    b.refused(); w2 = b.wait()
+    b.ok()
+    check("refusals in a row double the silence; a success resets it", abs(w1 - shazam.RATE_COOLDOWN_S) < 1e-6 and abs(w2 - 2 * shazam.RATE_COOLDOWN_S) < 1e-6
+          and b.cooldown == shazam.RATE_COOLDOWN_S, f"{w1} {w2}")
+    check("automatic looks: only with a full budget, and not soon after a press", due0 and not due1 and not due2 and due3, f"{due0} {due1} {due2} {due3}")
+    en_calls = []
+
+    async def english(key):
+        en_calls.append(key)
+        return "Song EN", "Artist"
+    sv = shazam.ShazamService(recognize=rec, search=search, english=english, motion_fn=None)
+    a = await sv._english("123")
+    b = await sv._english("123")
+    sv.budget.take(); sv.budget.take()
+    c = await sv._english("456")
+    check("English title: remembered per song, skipped when the budget is short", a == b == ("Song EN", "Artist") and en_calls == ["123"] and c == ("", ""), f"{en_calls} {c}")
     rec, calls = fake([("1", "Song", 30.0), ("1", "Song", 36.1)])
     sv = shazam.ShazamService(recognize=rec, search=search, english=None, motion_fn=None)
     s0 = time.monotonic()
