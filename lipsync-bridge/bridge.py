@@ -46,13 +46,15 @@ WebSocket ws://127.0.0.1:8765 (JSON, field `type`)
     detect {id, title, pos, rate, score} | detect {id: null}
         pos: MV seconds of what is heard now; sent about every second
     console -> bridge (Shazam, docs/shazam-study.md)
-    shazam {deck, req}            name the song heard (the last 10s)
+    shazam {deck, req}            name the song heard from now on
     shazam-auto {on}              ask Shazam by itself when the pool
                                   does not know the song
   bridge -> console
-    shazam {deck|null, req, auto, found, title, artist, pos, rate,
-            candidates:[{id,title,channel,duration,score}], error}
-        pos: original-recording seconds of what is heard now
+    shazam-progress {deck, req, sec}   listening (seconds of fresh audio)
+    shazam {deck|null, req, auto, found, confirmed, source, title,
+            title_en, artist, pos, rate,
+            candidates:[{id,title,channel,duration,score,motion}], error}
+        pos: original-recording seconds of what is heard now (pool: MV)
     shazam-state {on}
 """
 import argparse
@@ -72,7 +74,7 @@ import native
 import shazam
 import tools
 
-BRIDGE_VERSION = "0.5.0"
+BRIDGE_VERSION = "0.5.1"
 
 SPAN_S = 14.0         # audio kept for feature extraction
 LIVE_S = 12.0         # features handed to the matcher
@@ -171,7 +173,7 @@ class Bridge:
         saved = tools.load_settings().get("detect")
         self.detect_on = bool(saved) if saved is not None else bool(self.pool.items)
         # Shazam: names songs the pool does not know (docs/shazam-study.md)
-        self.shazam = shazam.ShazamService()
+        self.shazam = shazam.ShazamService(save_dir=tools.DATA_DIR)
         auto = tools.load_settings().get("shazam_auto")
         self.shazam_auto = True if auto is None else bool(auto)
         self.shazam_hints = {}     # video id -> (pos, rate, t): LipSync search hint
@@ -389,22 +391,39 @@ class Bridge:
         if res.get("found"):
             now = time.monotonic()
             pos = res["pos"] + res["rate"] * (now - res["t"]) if res.get("has_pos") else None
-            out.update(title=res["title"], artist=res["artist"], genre=res.get("genre"),
+            out.update(title=res["title"], artist=res["artist"], genre=res.get("genre"), title_en=res.get("title_en"),
+                       confirmed=bool(res.get("confirmed")), source=res.get("source", "shazam"),
                        pos=round(pos, 3) if pos is not None else None, rate=round(res["rate"], 4),
                        candidates=res.get("candidates") or [])
-            if res.get("has_pos"):
+            if res.get("has_pos") and res.get("source") != "pool":
                 for c in out["candidates"]:
                     self.shazam_hints[c["id"]] = (res["pos"], res["rate"], res["t"])
         return out
 
+    def _pool_answer(self):
+        """The pool already knows the song (its own detection, exact for
+        the MV itself): answer at once, no Shazam."""
+        cur = self.ident.current
+        if not cur or time.monotonic() - cur["t"] > 3.0 or self.detected != cur["id"]:
+            return None
+        title = (self.pool.items.get(cur["id"]) or {}).get("title", "")
+        return {"found": True, "confirmed": True, "source": "pool", "title": title or cur["id"], "artist": "",
+                "pos": cur["pos"], "t": cur["t"], "rate": cur["rate"], "has_pos": True,
+                "candidates": [{"id": cur["id"], "title": title, "channel": "プール", "score": 99}]}
+
     async def shazam_request(self, deck, req):
-        res = await self.shazam.identify(self.samples, self.samples_t)
-        print(f"[lipsync] shazam (deck {deck}): " + (f"{res['title']} / {res['artist']}, {len(res.get('candidates') or [])} videos"
+        res = self._pool_answer()
+        if res is None:
+            async def progress(sec):
+                await self.broadcast({"type": "shazam-progress", "deck": deck, "req": req, "sec": sec})
+            res = await self.shazam.listen(lambda: (self.samples, self.samples_t), progress)
+        print(f"[lipsync] shazam (deck {deck}): " + (f"{res['title']} / {res['artist']} [{res.get('source', 'shazam')}{'' if res.get('confirmed') else ', unconfirmed'}], {len(res.get('candidates') or [])} videos"
                                                     if res.get("found") else f"no result ({res.get('error')}) {res.get('msg') or ''}"))
         await self.broadcast(self._shazam_msg(res, deck, req))
 
     async def shazam_loop(self):
-        """Ask Shazam by itself while the pool does not know the song."""
+        """Ask Shazam by itself while the pool does not know the song; a
+        match is looked at again AUTO_CONFIRM_S later before it is shown."""
         while True:
             await asyncio.sleep(2)
             if not (self.shazam_auto and self.clients) or self.samples_t is None:
@@ -417,6 +436,9 @@ class Bridge:
             if not self.shazam.auto_due():
                 continue
             res = await self.shazam.identify(self.samples, self.samples_t, auto=True)
+            if res.get("error") == "pending":
+                await asyncio.sleep(shazam.AUTO_CONFIRM_S)
+                res = await self.shazam.confirm(res["match"], self.samples, self.samples_t)
             self.shazam.auto_done()
             if not res.get("found"):
                 if res.get("error") == "network":

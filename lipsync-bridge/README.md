@@ -1,4 +1,4 @@
-# LipSync bridge v0.5.0
+# LipSync bridge v0.5.1
 
 DJ が流している音を VJ の PC で聞き取り、MV の「今どこか」を自動で合わせるためのローカルブリッジです。YT-VJ BPM Sync 拡張の LIPSYNC 機能と連携します。仕様は `docs/phase5-lipsync-spec.md` の 9章にあります。
 

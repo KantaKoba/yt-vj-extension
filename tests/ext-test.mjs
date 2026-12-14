@@ -822,7 +822,7 @@ await tclick("#poolClose");
   const off = air.indexOf(false), on = air.indexOf(true);
   const hasShz = await page.evaluate(() => !!document.querySelector('[data-act="shazam"]'));
   const keep = await page.evaluate(() => ({ ids: decks.map(d => d.id), ls: lsTarget }));
-  let okDeck = false, okAir = false, okAuto = false, okMiss = false, detail = "";
+  let okDeck = false, okAir = false, okAuto = false, okMiss = false, okUnconf = false, okEject = false, detail = "";
   if (hasShz && off >= 0) {
     bridgeIn.length = 0;
     await page.evaluate(n => decks[n].shzBtn.click(), off);
@@ -867,9 +867,30 @@ await tclick("#poolClose");
     if (req) bridgeSend({ type: "shazam", deck: req.deck, req: req.req, found: false, error: "nomatch" });
     await sleep(200);
     okMiss = await page.evaluate(() => decks[3].shzStateEl.textContent.includes("見つからない") && !decks[3].shzBtn.disabled);
+    // listening progress, then an answer Shazam gave only once: offered
+    // (LOAD), not loaded; ejecting the deck clears the Shazam line.
+    bridgeIn.length = 0;
+    const before3 = await page.evaluate(() => decks[3].id);
+    await page.evaluate(() => decks[3].shzBtn.click());
+    await sleep(150);
+    const r3 = bridgeIn.find(m => m.type === "shazam");
+    if (r3) bridgeSend({ type: "shazam-progress", deck: r3.deck, req: r3.req, sec: 7 });
+    await sleep(150);
+    const progTxt = await page.evaluate(() => decks[3].shzStateEl.textContent);
+    if (r3) bridgeSend({ type: "shazam", deck: r3.deck, req: r3.req, found: true, confirmed: false, title: "Maybe", artist: "X", pos: 3, rate: 1, candidates: [{ id: "shzcand0005", title: "X「Maybe」", channel: "X" }] });
+    await sleep(300);
+    const unconf = await page.evaluate(() => ({ id: decks[3].id, load: !decks[3].shzLoadBtn.hidden, txt: decks[3].shzStateEl.textContent }));
+    okUnconf = progTxt.includes("7秒") && unconf.id === before3 && unconf.load && unconf.txt.includes("未確認");
+    detail += `unconf ${progTxt} ${JSON.stringify(unconf)}; `;
     await tclick("#shazamAutoBtn");
     await sleep(150);
     okMiss = okMiss && bridgeIn.some(m => m.type === "shazam-auto" && m.on === false);
+  }
+  if (hasShz && off >= 0) {
+    // eject the deck Shazam loaded: its Shazam line goes away
+    await page.evaluate(n => ejectDeck(n), off);
+    await sleep(200);
+    okEject = await page.evaluate(n => decks[n].shzStateEl.textContent === "" && decks[n].shzPick.hidden && decks[n].shzLoadBtn.hidden, off);
   }
   // Put the decks back for the tests that follow.
   await page.evaluate(async k => {
@@ -883,6 +904,8 @@ await tclick("#poolClose");
   check("Shazam: a deck on air waits for LOAD", okAir);
   check("Shazam: automatic answer waits under the preview, → Dn loads it", okAuto);
   check("Shazam: no match is said on the deck; auto toggle reaches the bridge", okMiss);
+  check("Shazam: listening progress; an unconfirmed answer waits for LOAD", okUnconf);
+  check("Shazam: ejecting the deck clears its Shazam line", okEject);
 }
 
 // A detected song: candidate bar; "→ D2" loads it at the heard position
