@@ -1166,6 +1166,11 @@ function shzSay(t, err) {
 const SHZ_ERR = { silent: "音が小さい", short: "音がまだ足りない", nomatch: "見つからない（Shazam に無い曲かも）", network: "Shazam に届かない（ネット）", noaudio: "マイクの音が届いていない（LIPSYNC入力を確認）" };
 function shazamShow(m) {
   m.at = Date.now();
+  // the longer list for the answer on show (found by the anime's name)
+  if (m.update) {
+    if (shazamCur && shazamCur.title === m.title && shazamCur.req === m.req) shazamList(m);
+    return;
+  }
   if (m.auto) {
     // automatic: shown when the panel is not busy with a press
     if (shazamBusy || !m.found || !(m.candidates || []).length) return;
@@ -1198,7 +1203,8 @@ function shazamList(m) {
   setTxt($("#shzKind"), m.source === "phone" ? "スマホ" : m.auto ? "自動" : "");
   setTxt($("#shzSong"), name + (m.title_en && m.title_en !== m.title ? `（${m.title_en}）` : ""));
   $("#shzSong").title = $("#shzSong").textContent;
-  shzSay(m.confirmed === false ? "未確認（Shazam が1回だけ答えた。カバー版のこともある）" : (m.candidates || []).length ? "読み込むデッキを選んでね" : "動画が見つからない", m.confirmed === false);
+  const more = m.more ? " · アニメ名でも探しています…" : "";
+  shzSay((m.confirmed === false ? "未確認（Shazam が1回だけ答えた。カバー版のこともある）" : (m.candidates || []).length ? "読み込むデッキを選んでね" : m.more ? "探しています…" : "動画が見つからない") + more, m.confirmed === false);
   const box = $("#shzList");
   box.innerHTML = "";
   (m.candidates || []).forEach(c => {

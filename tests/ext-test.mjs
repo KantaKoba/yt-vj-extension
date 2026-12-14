@@ -826,7 +826,7 @@ await tclick("#poolClose");
   const keep = await page.evaluate(() => ({ ids: decks.map(d => d.id), ls: lsTarget }));
   const air = await page.evaluate(() => decks.map((d, i) => typeof ytvjEffOpacity === "function" && ytvjEffOpacity(mix, i) > 0.02));
   const off = air.indexOf(false), on = air.indexOf(true);
-  let okAsk = false, okList = false, okLoad = false, okAir = false, okUnconf = false, okAuto = false, okMiss = false, okRate = false, detail = "";
+  let okAsk = false, okList = false, okLoad = false, okAir = false, okUnconf = false, okAuto = false, okMiss = false, okRate = false, okMore = false, detail = "";
   if (hasShz) {
     bridgeIn.length = 0;
     const idsBefore = await page.evaluate(() => decks.map(d => d.id));
@@ -861,6 +861,20 @@ await tclick("#poolClose");
     if (r2) bridgeSend({ type: "shazam", deck: null, req: r2.req, found: true, confirmed: false, title: "Maybe", artist: "X", pos: 3, rate: 1, candidates: [{ id: "shzcand0005", title: "X「Maybe」", channel: "X" }] });
     await sleep(250);
     okUnconf = await page.evaluate(() => document.querySelector("#shzStatus").textContent.includes("未確認") && document.querySelectorAll("#shzList .shz-item").length === 1);
+    // first list at once ("more" follows), then the longer list (update)
+    bridgeIn.length = 0;
+    await tclick("#shzAgain");
+    await sleep(150);
+    const r5 = bridgeIn.find(m => m.type === "shazam");
+    if (r5) bridgeSend({ type: "shazam", deck: null, req: r5.req, found: true, confirmed: true, more: true, title: "Anime Song", artist: "A", pos: 3, rate: 1, candidates: [{ id: "shzcand0006", title: "A「Anime Song」MV", channel: "A" }] });
+    await sleep(200);
+    const step1 = await page.evaluate(() => ({ n: document.querySelectorAll("#shzList .shz-item").length, st: document.querySelector("#shzStatus").textContent }));
+    if (r5) bridgeSend({ type: "shazam", deck: null, req: r5.req, update: true, found: true, confirmed: true, more: false, title: "Anime Song", artist: "A", pos: 4, rate: 1,
+      candidates: [{ id: "shzcand0007", title: "TVアニメ「X」ノンクレジットOP", channel: "公式" }, { id: "shzcand0006", title: "A「Anime Song」MV", channel: "A" }] });
+    await sleep(200);
+    const step2 = await page.evaluate(() => ({ n: document.querySelectorAll("#shzList .shz-item").length, first: document.querySelector("#shzList .shz-item")?.dataset.id, st: document.querySelector("#shzStatus").textContent }));
+    okMore = step1.n === 1 && step1.st.includes("アニメ名でも探しています") && step2.n === 2 && step2.first === "shzcand0007" && !step2.st.includes("探しています");
+    detail += `more ${JSON.stringify(step1)} ${JSON.stringify(step2)}; `;
     bridgeSend({ type: "shazam", deck: null, auto: true, found: true, title: "Auto Song", artist: "A", pos: 5, rate: 1, candidates: [{ id: "shzcand0004", title: "A「Auto Song」", channel: "A" }] });
     await sleep(200);
     const bar = await page.evaluate(() => ({ shown: document.querySelector("#shazamPanel")?.hidden === false, kind: document.querySelector("#shzKind")?.textContent, n: document.querySelectorAll("#shzList .shz-item").length }));
@@ -918,6 +932,7 @@ await tclick("#poolClose");
   check("Shazam: an automatic answer fills the idle panel; D3 loads it", okAuto);
   check("Shazam: no match is said; auto toggle reaches the bridge", okMiss);
   check("Shazam: its rate limit says how long to wait", okRate);
+  check("Shazam: the first videos at once, the longer list (anime's name) replaces them", okMore);
 }
 
 // DJ BPM (TARGET BPM removed): the bridge measures each MV's BPM and first
