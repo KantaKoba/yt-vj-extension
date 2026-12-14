@@ -345,10 +345,22 @@ input.auto{border-style:dashed}
    elements are hidden here (kept in the page for their read-outs). ---- */
 /* about half of the earlier detail (user, 2026-12-14): static labels
    stay; what moves every second and pure ornament go */
-#stClock,#stSession,.mixFoot,.deckGhost,.vlabel,.deckInfo,main section>.hint{display:none!important}
+.mixFoot,.deckGhost,.vlabel,.deckInfo,main section>.hint{display:none!important}
 .statusStrip{padding:4px 22px;opacity:.8}
 .pvHead .micro,.pvFoot,.mixHead .micro,.sec-label,.deckIdx,.dlbl,.logoBlock .micro{opacity:.7}
-.bgGrid,.diagLayer{opacity:.5}
+.bgGrid,.diagLayer{opacity:.85}
+/* background motifs (design-refs): faint, static */
+.diagLayer .dotf{fill:rgba(var(--dg),.18)}
+.diagLayer .spk use{fill:rgba(200,255,0,.45)}
+.diagLayer .radar{fill:none;stroke:rgba(var(--dg),.10);stroke-width:1}
+.diagLayer .radar path{stroke-dasharray:3 5}
+.diagLayer .ghostTxt{font-family:var(--font-big),var(--font-display),sans-serif;font-size:150px;fill:none;stroke:rgba(var(--dg),.09);stroke-width:1.5;letter-spacing:.04em}
+.diagLayer .rule path{stroke:rgba(var(--dg),.18);stroke-width:1}
+.diagLayer .microTxt{font-family:var(--font-micro),monospace;font-size:9px;letter-spacing:.2em;fill:rgba(var(--dg),.35)}
+/* barcode: small, at the right end of the status strip */
+.stripCode{display:inline-flex;align-items:center;gap:6px;opacity:.45}
+.stripCode .barcode{height:12px;width:70px}
+.stripCode .micro{font-size:8px}
 header{gap:14px;padding:12px 22px}
 .head-btns{gap:10px}
 .btnGroup{display:inline-flex;border:1px solid var(--line-hi)}

@@ -30,6 +30,21 @@
   <line class="acc" x1="1280" y1="590" x2="1470" y2="400"/>
   <rect x="790" y="372" width="96" height="8" fill="url(#diagHatch)"/>
   <path class="pl" d="M751 84h10M756 79v10M1459 84h10M1464 79v10M751 566h10M756 561v10M1459 566h10M1464 561v10M1899 566h10M1904 561v10M11 566h10M16 561v10"/>
+  <!-- design-refs motifs: dot matrices, sparkles, a radar ring, ghost
+       numerals, ruled lines with tiny labels, hatch blocks (static, faint) -->
+  <defs>
+    <pattern id="dotMx" width="10" height="10" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1.2" class="dotf"/></pattern>
+    <symbol id="spark" viewBox="-10 -10 20 20"><path d="M0-10C1 -2 2 -1 10 0C2 1 1 2 0 10C-1 2 -2 1 -10 0C-2 -1 -1 -2 0-10Z"/></symbol>
+  </defs>
+  <rect x="1560" y="515" width="210" height="80" fill="url(#dotMx)"/>
+  <rect x="780" y="530" width="130" height="50" fill="url(#dotMx)"/>
+  <g class="spk"><use href="#spark" x="1505" y="395" width="34" height="34"/><use href="#spark" x="1858" y="455" width="20" height="20"/><use href="#spark" x="935" y="600" width="16" height="16"/><use href="#spark" x="1318" y="590" width="12" height="12"/></g>
+  <g class="radar"><circle cx="1180" cy="560" r="86"/><circle cx="1180" cy="560" r="56"/><circle cx="1180" cy="560" r="24"/><path d="M1070 560h220M1180 450v220"/></g>
+  <text x="1905" y="640" class="ghostTxt" text-anchor="end">VJ/04</text>
+  <g class="rule"><path d="M1290 512h220M1290 516h70"/><text x="1290" y="504" class="microTxt">SECTOR 01 // LAYER STACK</text>
+    <path d="M780 625h330"/><text x="780" y="617" class="microTxt">BPM SYNC — LIPSYNC — OUTPUT</text></g>
+  <rect x="1330" y="612" width="150" height="16" fill="url(#diagHatch)"/>
+  <path class="pl" d="M1450 470h10M1455 465v10M1880 470h10M1885 465v10M760 1040h10M765 1035v10"/>
 </svg></div>
 <header>
   <div class="axLogo" aria-hidden="true">YTVJ</div>
@@ -87,6 +102,7 @@
   <span class="micro" id="stClock">--:--:--</span>
   <span class="micro" id="stSession">SESSION 00:00:00</span>
   <span class="secIdx">/00</span>
+  <span class="stripCode" aria-hidden="true"><span class="barcode"></span><span class="micro">YTVJ-0690</span></span>
 </div>
 <div id="programRow">
   <div id="previewBox">
