@@ -51,6 +51,8 @@ jobs:
           python -B test_native.py
           python -B test_decode.py
           python -B test_shazam.py
+          python -B test_tempo.py
+          python -B test_phone.py
 
       - name: Build
         run: |

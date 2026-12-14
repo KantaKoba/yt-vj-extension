@@ -1,4 +1,4 @@
-# LipSync bridge v0.5.3
+# LipSync bridge v0.6.0
 
 DJ が流している音を VJ の PC で聞き取り、MV の「今どこか」を自動で合わせるためのローカルブリッジです。YT-VJ BPM Sync 拡張の LIPSYNC 機能と連携します。仕様は `docs/phase5-lipsync-spec.md` の 9章にあります。
 
@@ -112,6 +112,8 @@ python -B test_bridge.py    # ブリッジ: WebSocket 経由で、参照の準�
 python -B test_pool.py      # プール: 曲の特定（x1.04）、無関係な音、曲の切り替え、300曲の速さ、一覧の保存
 python -B test_bridge_pool.py  # ブリッジ: プールの登録 → 自動検出 → 選んだ曲の即時追従
 python -B test_shazam.py    # Shazam: 動画の候補の並べ方、問い合わせの間隔、デッキへの返事と LipSync の手がかり
+python -B test_tempo.py     # テンポ: BPM と最初の拍（174 / 128 / 92 BPM の合成音）
+python -B test_phone.py     # スマホ連携: 送られた文の読み取り、鍵、ブリッジ経由で候補が届く
 python -B test_decode.py    # デコード: PyAV だけで読めて、ファイルが閉じられる（Windows で消せる）
 ```
 どちらもネットワークと音声デバイスを使わない。
