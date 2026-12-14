@@ -255,7 +255,9 @@ def fetch_reference(video_id, log=print):
         return np.load(cp).astype(np.float32)
     os.makedirs(CACHE_DIR, exist_ok=True)
     url = f"https://www.youtube.com/watch?v={video_id}"
-    with tempfile.TemporaryDirectory() as td:
+    # ignore_cleanup_errors: on Windows a file still open (a decoder that
+    # did not close it) cannot be deleted; that must not fail the song.
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
         tmpl = os.path.join(td, "audio.%(ext)s")
         log(f"[lipsync] fetching reference audio: {video_id}")
         try:

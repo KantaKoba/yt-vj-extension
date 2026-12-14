@@ -105,5 +105,6 @@ python -B test_matcher.py   # 照合: ロック、ホットキュー、テンポ
 python -B test_bridge.py    # ブリッジ: WebSocket 経由で、参照の準備 → 追従 → 位置と速度
 python -B test_pool.py      # プール: 曲の特定（x1.04）、無関係な音、曲の切り替え、300曲の速さ、一覧の保存
 python -B test_bridge_pool.py  # ブリッジ: プールの登録 → 自動検出 → 選んだ曲の即時追従
+python -B test_decode.py    # デコード: PyAV だけで読めて、ファイルが閉じられる（Windows で消せる）
 ```
 どちらもネットワークと音声デバイスを使わない。
