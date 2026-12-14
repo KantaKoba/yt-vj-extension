@@ -846,7 +846,7 @@ function lsTryNative() {
   });
 }
 setTimeout(() => { if (!lsWs || lsWs.readyState !== 1) lsTryNative(); }, 1500);
-const LS_REF_ERR = { mix: "YouTube の「ミックス」は使えない（普通の再生リストにしてね）", empty: "動画が見つからない（非公開の再生リストなど）", age: "年齢制限で取得できない", unavailable: "動画を取得できない", ytdlp: "yt-dlp を更新して", runtime: "Deno（JS実行環境）が必要", rate: "YouTube の制限（自動で再試行）", other: "取得失敗" };
+const LS_REF_ERR = { decode: "音声を読めない（デコード失敗）", mix: "YouTube の「ミックス」は使えない（普通の再生リストにしてね）", empty: "動画が見つからない（非公開の再生リストなど）", age: "年齢制限で取得できない", unavailable: "動画を取得できない", ytdlp: "yt-dlp を更新して", runtime: "Deno（JS実行環境）が必要", rate: "YouTube の制限（自動で再試行）", other: "取得失敗" };
 // Deck line: what the LIPSYNC deck is doing, in words.
 function lsShowState() {
   decks.forEach((d, i) => {

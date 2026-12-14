@@ -533,6 +533,51 @@ async def run_simulate(bridge, ref_path, offset, rate, video_id="simtest"):
             fed = want
 
 
+def selftest_decode():
+    import tempfile
+    try:
+        import av
+    except Exception as e:
+        return f"FAIL import av: {e}"
+    res = []
+    with tempfile.TemporaryDirectory() as td:
+        for fmt, ext, codecs in (("webm", "webm", ("libopus", "opus")), ("mp4", "m4a", ("aac",))):
+            path = os.path.join(td, "t." + ext)
+            try:
+                with av.open(path, "w", format=fmt) as c:
+                    st = None
+                    for name in codecs:
+                        try:
+                            st = c.add_stream(name, rate=48000)
+                            break
+                        except Exception:
+                            continue
+                    if st is None:
+                        res.append(f"{ext}: no encoder to make a sample (skipped)")
+                        continue
+                    if st.codec_context.name == "opus":
+                        st.codec_context.options = {"strict": "experimental"}
+                    try:
+                        st.codec_context.layout = "mono"
+                    except Exception:
+                        st.layout = "mono"
+                    t = np.arange(48000 * 2) / 48000.0
+                    pcm = (0.3 * np.sin(2 * np.pi * 440 * t)).astype(np.float32)[None, :]
+                    fr = av.AudioFrame.from_ndarray(pcm, format="flt", layout="mono")
+                    fr.sample_rate = 48000
+                    for pk in st.encode(fr):
+                        c.mux(pk)
+                    for pk in st.encode(None):
+                        c.mux(pk)
+                x = tools.decode_to_16k_mono(path, allow_ffmpeg=False)
+                if len(x) < SR:
+                    res.append(f"{ext}: FAIL decoded {len(x)} samples")
+            except Exception as e:
+                res.append(f"{ext}: FAIL {type(e).__name__}: {e}")
+    fails = [r for r in res if "FAIL" in r]
+    return "ok" if not fails else "; ".join(fails)
+
+
 def selftest():
     """Check a build: every part the bridge needs imports and works."""
     out, ok = {"version": BRIDGE_VERSION, "frozen": bool(getattr(sys, "frozen", False))}, True
@@ -547,6 +592,10 @@ def selftest():
         out["devices"] = len(AudioInput.list_devices())
     except Exception as e:
         out["devices"] = f"unavailable: {e}"
+    # decoding the formats YouTube serves (opus in webm, aac in m4a) with
+    # PyAV alone: the Windows build has no ffmpeg to fall back on
+    out["decode"] = selftest_decode()
+    ok = ok and out["decode"] == "ok"
     # matcher on a synthetic signal
     rng = np.random.default_rng(1)
     ref = (rng.standard_normal(40 * SR) * np.repeat(rng.random(400), SR // 10)).astype(np.float32)
