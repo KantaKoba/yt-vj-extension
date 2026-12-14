@@ -318,9 +318,12 @@ class Bridge:
                     self.pool_pause_until = time.monotonic() + POOL_RATE_WAIT_S
                     print(f"[lipsync] YouTube rate limit: pausing pool analysis for {POOL_RATE_WAIT_S:.0f}s")
                 else:
-                    item["state"], item["code"] = "error", e.code
-            except Exception:
-                item["state"], item["code"] = "error", "other"
+                    item["state"], item["code"], item["msg"] = "error", e.code, str(e)[-200:]
+                    print(f"[lipsync] pool {vid} failed ({e.code}): {e}")
+            except Exception as e:
+                import traceback
+                item["state"], item["code"], item["msg"] = "error", "other", f"{type(e).__name__}: {e}"[-200:]
+                print(f"[lipsync] pool {vid} failed: {traceback.format_exc()}")
             if fetched:
                 await asyncio.sleep(POOL_FETCH_GAP_S)  # pace real downloads
             await self.send_pool(force=not any(v["state"] == "pending" for v in self.pool.items.values()))
@@ -665,7 +668,14 @@ async def main():
             print(f"{d['id']:3d}  {'*' if d['default'] else ' '} {d['name']}")
         return
     for vid in args.prefetch:
-        tools.fetch_reference(vid)
+        try:
+            tools.fetch_reference(vid)
+        except Exception as e:
+            import traceback
+            code = getattr(e, "code", type(e).__name__)
+            print(f"[lipsync] {vid} failed ({code}): {str(e).encode('ascii', 'replace').decode()}")
+            if not isinstance(e, tools.RefError):
+                traceback.print_exc()
     if args.prefetch and not args.simulate and args.device is None:
         return
 

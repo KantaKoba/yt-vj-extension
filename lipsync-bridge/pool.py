@@ -250,7 +250,7 @@ class Pool:
             self.save()
 
     def summary(self, paused_s=0):
-        items = [{"id": k, "title": v["title"], "state": v["state"], "code": v["code"]} for k, v in self.items.items()]
+        items = [{"id": k, "title": v["title"], "state": v["state"], "code": v["code"], "msg": v.get("msg")} for k, v in self.items.items()]
         done = sum(1 for v in self.items.values() if v["state"] in ("ready", "error"))
         return {"type": "pool", "items": items, "done": done, "total": len(items),
                 "ready": sum(1 for v in self.items.values() if v["state"] == "ready"),

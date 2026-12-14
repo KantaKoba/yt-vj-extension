@@ -998,6 +998,7 @@ function poolShow(m) {
     const st = div.querySelector(".st");
     st.textContent = (POOL_STATE[it.state] || it.state) + (it.code && (it.state === "error" || it.code === "rate") ? "：" + (LS_REF_ERR[it.code] || it.code) : "");
     st.classList.add(it.state);
+    if (it.msg) st.title = it.msg;   // the exact reason, on hover
     div.querySelector("[data-rm]").onclick = () => lsSend({ type: "pool-remove", id: it.id });
     box.appendChild(div);
   });
