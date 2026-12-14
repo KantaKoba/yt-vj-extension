@@ -1110,7 +1110,12 @@ function shazamShow(m) {
   if (m.req !== shazamReq) return;
   clearTimeout(shazamAsk._t);
   shazamDone();
-  if (!m.found) { shzSay("Shazam: " + (SHZ_ERR[m.error] || "失敗"), true); $("#shzStatus").title = m.msg || ""; return; }
+  if (!m.found) {
+    const t = m.error === "rate" ? `Shazam の回数制限（1分に3回まで）: あと${Math.max(1, m.retry || 0)}秒で使える` : SHZ_ERR[m.error] || "失敗";
+    shzSay("Shazam: " + t, true);
+    $("#shzStatus").title = m.msg || "";
+    return;
+  }
   shazamList(m);
 }
 // The answer and its candidates: thumbnail, title, channel, → D1-D4.

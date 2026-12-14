@@ -74,7 +74,7 @@ import native
 import shazam
 import tools
 
-BRIDGE_VERSION = "0.5.2"
+BRIDGE_VERSION = "0.5.3"
 
 SPAN_S = 14.0         # audio kept for feature extraction
 LIVE_S = 12.0         # features handed to the matcher
@@ -387,7 +387,7 @@ class Bridge:
     # ---------- Shazam ----------
     def _shazam_msg(self, res, deck=None, req=None, auto=False):
         out = {"type": "shazam", "deck": deck, "req": req, "auto": auto, "found": bool(res.get("found")),
-               "error": res.get("error"), "msg": res.get("msg") or res.get("search_error")}
+               "error": res.get("error"), "retry": res.get("retry"), "msg": res.get("msg") or res.get("search_error")}
         if res.get("found"):
             now = time.monotonic()
             pos = res["pos"] + res["rate"] * (now - res["t"]) if res.get("has_pos") else None

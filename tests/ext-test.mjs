@@ -823,7 +823,7 @@ await tclick("#poolClose");
   const keep = await page.evaluate(() => ({ ids: decks.map(d => d.id), ls: lsTarget }));
   const air = await page.evaluate(() => decks.map((d, i) => typeof ytvjEffOpacity === "function" && ytvjEffOpacity(mix, i) > 0.02));
   const off = air.indexOf(false), on = air.indexOf(true);
-  let okAsk = false, okList = false, okLoad = false, okAir = false, okUnconf = false, okAuto = false, okMiss = false, detail = "";
+  let okAsk = false, okList = false, okLoad = false, okAir = false, okUnconf = false, okAuto = false, okMiss = false, okRate = false, detail = "";
   if (hasShz) {
     bridgeIn.length = 0;
     const idsBefore = await page.evaluate(() => decks.map(d => d.id));
@@ -873,6 +873,14 @@ await tclick("#poolClose");
     if (r3) bridgeSend({ type: "shazam", deck: null, req: r3.req, found: false, error: "nomatch" });
     await sleep(200);
     okMiss = await page.evaluate(() => document.querySelector("#shzStatus").textContent.includes("見つからない") && !document.querySelector("#shzAgain").disabled);
+    // Shazam's rate limit: say how long to wait (not "network")
+    bridgeIn.length = 0;
+    await tclick("#shzAgain");
+    await sleep(150);
+    const r4 = bridgeIn.find(m => m.type === "shazam");
+    if (r4) bridgeSend({ type: "shazam", deck: null, req: r4.req, found: false, error: "rate", retry: 42 });
+    await sleep(200);
+    okRate = await page.evaluate(() => { const t = document.querySelector("#shzStatus").textContent; return t.includes("回数制限") && t.includes("42秒"); });
     await tclick("#shazamAutoBtn");
     await sleep(150);
     okMiss = okMiss && bridgeIn.some(m => m.type === "shazam-auto" && m.on === false);
@@ -895,6 +903,7 @@ await tclick("#poolClose");
   check("Shazam: an unconfirmed answer is listed and labelled", okUnconf);
   check("Shazam: automatic answer waits under the preview, → Dn loads it", okAuto);
   check("Shazam: no match is said; auto toggle reaches the bridge", okMiss);
+  check("Shazam: its rate limit says how long to wait", okRate);
 }
 
 // A detected song: candidate bar; "→ D2" loads it at the heard position

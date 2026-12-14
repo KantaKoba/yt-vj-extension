@@ -37,8 +37,21 @@ LISTEN_MAX_S = 12.0      # longest sample sent
 PREROLL_S = 8.0          # a press also asks about the audio just before it
 CACHE_S = 1800.0         # search results / storyboard checks kept this long
 AGREE_OFFSET_S = 1.5
-AUTO_GAP_S = 40.0
+AUTO_GAP_S = 90.0
 AUTO_CONFIRM_S = 6.0     # automatic: a second look this long after a match
+AUTO_AFTER_PRESS_S = 120.0   # automatic looks pause after a press
+# Shazam's service refuses more than about RATE_N recognitions per RATE_W
+# seconds from one address (HTTP 429, measured 2026-12-14), and keeps
+# refusing while it is asked again. shazamio retried 429s inside, which
+# showed as 20s hangs and "Shazam に届かない". The bridge now counts its
+# own requests and stops before the limit.
+# Asking again while refused keeps the refusal going (measured: probes a
+# minute apart stayed refused), so each refusal in a row doubles the
+# silence, up to RATE_COOLDOWN_MAX_S; a success resets it.
+RATE_N = 3
+RATE_W = 60.0
+RATE_COOLDOWN_S = 60.0
+RATE_COOLDOWN_MAX_S = 600.0
 STILL_MOTION = 12.0      # storyboard tile difference below this = still image
 CHECK_N = 8              # candidates checked for motion
 BACKOFF_MAX_S = 600.0
@@ -98,19 +111,80 @@ def parse_match(res):
             "timeskew": float(m.get("timeskew") or 0.0), "key": str(t.get("key") or t.get("title"))}
 
 
+class RateLimited(Exception):
+    """Shazam refused (HTTP 429), or our own count says it would."""
+
+
+_clients = {}
+
+
+def _client(language, country):
+    """One client per language, kept (one connection pool), with no
+    automatic retries: a retry of a refused request only prolongs the
+    refusal."""
+    key = (language, country)
+    if key not in _clients:
+        from aiohttp_retry import ExponentialRetry
+        from shazamio import Shazam
+        from shazamio.client import HTTPClient
+        _clients[key] = Shazam(language=language, endpoint_country=country,
+                               http_client=HTTPClient(retry_options=ExponentialRetry(attempts=1)))
+    return _clients[key]
+
+
 async def shazam_recognize(samples):
     """Default recognizer (network)."""
-    from shazamio import Shazam
-    sh = Shazam(language="ja-JP", endpoint_country="JP")
-    return await asyncio.wait_for(sh.recognize(wav_bytes(samples)), 20)
+    import shazamio
+    try:
+        return await asyncio.wait_for(_client("ja-JP", "JP").recognize(wav_bytes(samples)), 15)
+    except shazamio.RateLimited as e:
+        raise RateLimited(str(e)) from e
 
 
 async def shazam_english(key):
     """The track's English title and artist (one metadata request)."""
-    from shazamio import Shazam
-    sh = Shazam(language="en-US", endpoint_country="US")
-    t = await asyncio.wait_for(sh.track_about(int(key)), 10)
+    import shazamio
+    try:
+        t = await asyncio.wait_for(_client("en-US", "US").track_about(int(key)), 10)
+    except shazamio.RateLimited as e:
+        raise RateLimited(str(e)) from e
     return (t or {}).get("title") or "", (t or {}).get("subtitle") or ""
+
+
+class Budget:
+    """At most n requests in any w seconds, and none while refused."""
+    def __init__(self, n=RATE_N, w=RATE_W, clock=time.monotonic):
+        self.n, self.w, self.clock = n, w, clock
+        self.times = []
+        self.blocked_until = 0.0
+        self.cooldown = RATE_COOLDOWN_S
+
+    def _prune(self):
+        now = self.clock()
+        self.times = [t for t in self.times if now - t < self.w]
+
+    def free(self):
+        self._prune()
+        return 0 if self.clock() < self.blocked_until else self.n - len(self.times)
+
+    def wait(self):
+        """Seconds until one request may go."""
+        self._prune()
+        now = self.clock()
+        w = max(0.0, self.blocked_until - now)
+        if len(self.times) >= self.n:
+            w = max(w, self.times[0] + self.w - now)
+        return w
+
+    def take(self):
+        self.times.append(self.clock())
+
+    def refused(self):
+        self.blocked_until = self.clock() + self.cooldown
+        self.cooldown = min(RATE_COOLDOWN_MAX_S, self.cooldown * 2)
+
+    def ok(self):
+        self.cooldown = RATE_COOLDOWN_S
 
 
 # ---------- video search and ranking ----------
@@ -355,9 +429,13 @@ class ShazamService:
     - the video search starts on the first answer, while the second
       look confirms it, and results are kept per song (CACHE_S);
     - the pool, checked all along, answers at once when it knows the song
-      (the caller passes pool())."""
+      (the caller passes pool()).
+    Every request counts against the shared Budget (presses and the
+    automatic mode): when it is used up a press says so ("rate", with the
+    seconds to wait) instead of sending what Shazam would refuse."""
     def __init__(self, recognize=shazam_recognize, search=ytsearch, clock=time.monotonic,
-                 english=shazam_english, motion_fn=motion, listen_at=LISTEN_AT_S, save_dir=None, preroll=PREROLL_S):
+                 english=shazam_english, motion_fn=motion, listen_at=LISTEN_AT_S, save_dir=None, preroll=PREROLL_S,
+                 budget=None):
         self.recognize = recognize
         self.search = search
         self.clock = clock
@@ -371,6 +449,9 @@ class ShazamService:
         self.next_auto = 0.0
         self.backoff = AUTO_GAP_S
         self.videos = {}           # track key -> (Task of (title_en, candidates), time)
+        self.budget = budget or Budget(clock=clock)
+        self.english_cache = {}    # track key -> (title_en, artist_en)
+        self.last_press = -1e9
 
     def _save(self, x):
         """Keep the last sample sent (bridge data folder) to check what
@@ -385,15 +466,39 @@ class ShazamService:
             pass
 
     async def _ask(self, x):
+        if self.budget.free() <= 0:
+            raise RateLimited("own limit")
         y = prepare(x)
         self._save(y)
-        return parse_match(await self.recognize(y))
+        self.budget.take()
+        try:
+            res = await self.recognize(y)
+        except RateLimited:
+            self.budget.refused()
+            raise
+        self.budget.ok()
+        return parse_match(res)
+
+    async def _english(self, key):
+        """English title: remembered per song; asked only when a request
+        is left for the listening after it."""
+        if key in self.english_cache:
+            return self.english_cache[key]
+        if not (self.english and str(key).isdigit()) or self.budget.free() < 2:
+            return "", ""
+        self.budget.take()
+        try:
+            out = await self.english(key)
+        except RateLimited:
+            self.budget.refused()
+            return "", ""
+        except Exception:
+            return "", ""
+        self.english_cache[key] = out
+        return out
 
     async def _find(self, m):
-        try:
-            en, en_a = await self.english(m["key"]) if self.english and str(m["key"]).isdigit() else ("", "")
-        except Exception:
-            en, en_a = "", ""
+        en, en_a = await self._english(m["key"])
         try:
             cands = await find_videos(dict(m, title_en=en, artist_en=en_a), self.search, self.motion_fn)
             return en, cands, None
@@ -429,12 +534,15 @@ class ShazamService:
 
     async def _listen(self, audio, progress, pool):
         async with self.lock:
-            t_press = self.clock()
+            t_press = self.last_press = self.clock()
             seen = []
             last_err = None
             pre = None
             samples, st = audio()
-            if self.preroll and st is not None and self.clock() - st < 1.5 and len(samples) >= int(self.preroll * SR):
+            if self.budget.free() <= 0 and not (pool and pool()):
+                return {"found": False, "error": "rate", "retry": round(self.budget.wait())}
+            # the pre-roll only when a look after the press can follow it
+            if self.preroll and self.budget.free() >= 2 and st is not None and self.clock() - st < 1.5 and len(samples) >= int(self.preroll * SR):
                 x = samples[-int(self.preroll * SR):]
                 if float(np.sqrt(np.mean(x ** 2))) >= 0.0005:
                     pre = (asyncio.ensure_future(self._ask(x)), st - len(x) / SR)
@@ -485,8 +593,16 @@ class ShazamService:
                 if float(np.sqrt(np.mean(x ** 2))) < 0.0005:
                     last_err = "silent"
                     continue
+                if self.budget.free() <= 0 and self.budget.wait() > 6:
+                    break        # out of requests: answer with what we have
+                if self.budget.free() <= 0:
+                    await asyncio.sleep(self.budget.wait())
                 try:
                     m = await self._ask(x)
+                except RateLimited:
+                    if seen:
+                        break
+                    return {"found": False, "error": "rate", "retry": round(self.budget.wait())}
                 except Exception as e:
                     return {"found": False, "error": "network", "msg": f"{type(e).__name__}: {e}"[-200:]}
                 if pre and not pre[0].done():
@@ -524,6 +640,9 @@ class ShazamService:
                 return {"found": False, "error": "silent"}
             try:
                 m = await self._ask(x)
+            except RateLimited:
+                self.next_auto = self.clock() + max(AUTO_GAP_S, self.budget.wait() + RATE_W)
+                return {"found": False, "error": "rate"}
             except Exception as e:
                 self.backoff = min(BACKOFF_MAX_S, self.backoff * 2)
                 self.next_auto = self.clock() + self.backoff
@@ -542,6 +661,8 @@ class ShazamService:
             t0 = samples_t - len(x) / SR
             try:
                 m = await self._ask(x)
+            except RateLimited:
+                return {"found": False, "error": "rate"}
             except Exception as e:
                 return {"found": False, "error": "network", "msg": f"{type(e).__name__}: {e}"[-200:]}
             if m and agree(first, dict(m, offset=(m["offset"] or 0) - (t0 - first["t0"]) * 1.0)):
@@ -549,7 +670,10 @@ class ShazamService:
             return {"found": False, "error": "unconfirmed"}
 
     def auto_due(self):
-        return self.clock() >= self.next_auto and not self.lock.locked()
+        """Automatic looks use only a full budget (a press always finds
+        room) and wait AUTO_AFTER_PRESS_S after a press."""
+        return (self.clock() >= self.next_auto and not self.lock.locked() and self.budget.free() >= self.budget.n
+                and self.clock() - self.last_press > AUTO_AFTER_PRESS_S)
 
     def auto_done(self):
         self.next_auto = self.clock() + max(AUTO_GAP_S, self.backoff)
