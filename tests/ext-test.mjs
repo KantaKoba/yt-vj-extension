@@ -529,7 +529,7 @@ const ro = await page.evaluate(() => ({
   lvl: decks[1].el.querySelector('.deckInfo [data-v="lvl"]')?.textContent, bpm: document.querySelector("#sysBpm")?.textContent,
   ver: document.querySelector("#sysVer")?.textContent, out: document.querySelector("#sysOut")?.textContent
 }));
-check("read-outs follow the mixer and state", ro.key === "DECK 02" && ro.lvl === "60%" && ro.bpm === Number(await page.evaluate(() => targetBpm)).toFixed(1) && ro.ver === "v" + manifest.version && ro.out === "ONLINE", JSON.stringify(ro));
+check("read-outs follow the mixer and state", ro.key === "DECK 02" && ro.lvl === "60%" && ro.bpm === (await page.evaluate(() => typeof djBpm !== "undefined" ? (djBpm ? Number(djBpm).toFixed(1) : "—") : Number(targetBpm).toFixed(1))) && ro.ver === "v" + manifest.version && ro.out === "ONLINE", JSON.stringify(ro));
 await setLayers([1, 0.6, 0, 0], [false, true]);
 check("bypassed layer row is hatched", await page.evaluate(() => !!document.querySelector('.mch[data-layer="1"]')?.classList.contains("bypassed") && !document.querySelector('.mch[data-layer="0"]').classList.contains("bypassed")));
 await setLayers([1, 0, 0, 0], [false, false]);
@@ -589,7 +589,7 @@ await page.setViewportSize({ width: 1280, height: 720 });
 // 3) Numbers are not set in CosmicIndustry (5/S, 4/Y, 1/I look alike).
 check("numbers use a font with distinct 5/S and 4/Y", await page.evaluate(() => {
   const ff = el => getComputedStyle(el).fontFamily;
-  const els = [document.querySelector("#targetBpm"), decks[0].srcInput, decks[0].el.querySelector('[data-n="5000"]'), decks[0].rateEl, document.querySelector('[data-mchval="0"]')];
+  const els = [document.querySelector("#djBpm") || document.querySelector("#targetBpm"), decks[0].srcInput, decks[0].el.querySelector('[data-n="5000"]'), decks[0].rateEl, document.querySelector('[data-mchval="0"]')];
   return els.every(e => e && /Orbitron/.test(ff(e).split(",")[0]));
 }));
 
@@ -629,7 +629,10 @@ const par = await page.evaluate(async () => {
   return { at300, covers };
 });
 check("background drifts slower than the page", !!par.at300 && par.at300[0] === -150 && par.at300[1] === -75 && par.covers, JSON.stringify(par));
-check("TARGET BPM explains itself", await page.evaluate(() => (document.querySelector("#targetBpm").title || "").includes("SYNC")));
+// (replaced 2026-12-14: "TARGET BPM explains itself" -> the DJ BPM read-out
+// explains where it comes from; TARGET BPM was removed)
+check("DJ BPM explains itself (no TARGET BPM input)", await page.evaluate(() => !document.querySelector("#targetBpm") && !document.querySelector("#tapBtn")
+  && (document.querySelector(".target-box")?.title || "").includes("LipSync") && (document.querySelector(".target-box")?.title || "").includes("SYNC")));
 await page.setViewportSize({ width: 1280, height: 720 });
 
 // ---- Phase 5: LipSync (docs/phase5-lipsync-spec.md 9) ----
@@ -915,6 +918,75 @@ await tclick("#poolClose");
   check("Shazam: an automatic answer fills the idle panel; D3 loads it", okAuto);
   check("Shazam: no match is said; auto toggle reaches the bridge", okMiss);
   check("Shazam: its rate limit says how long to wait", okRate);
+}
+
+// DJ BPM (TARGET BPM removed): the bridge measures each MV's BPM and first
+// beat ('ready'); a deck uses it unless the VJ set it by hand. The DJ BPM
+// is the LipSync deck's BPM x the rate LipSync follows; SYNC decks (generic
+// VJ clips) play at it.
+{
+  const has = await page.evaluate(() => typeof djBpm !== "undefined" && typeof applyMeasuredTempo === "function");
+  let r = null;
+  if (has) {
+    const keepIds = await page.evaluate(() => ({ ids: decks.map(d => d.id), ls: lsTarget }));
+    await page.evaluate(async () => {
+      await loadDeck(2, "https://www.youtube.com/watch?v=tempo000001");
+      await loadDeck(3, "https://www.youtube.com/watch?v=tempo000002");
+      decks[3].sourceBpm = 140; decks[3].bpmManual = true;
+    });
+    bridgeSend({ type: "ref", id: "tempo000001", state: "ready", bpm: 120, beat0: 0.25, bpm_conf: 0.6 });
+    await sleep(200);
+    const auto = await page.evaluate(() => ({ bpm: decks[2].sourceBpm, ph: decks[2].phaseRef, cls: decks[2].srcInput.classList.contains("auto") }));
+    await page.evaluate(() => { if (lsTarget >= 0 && lsTarget !== 2) lsRestoreBase(decks[lsTarget]); lsSetTarget(2); });
+    for (let k = 0; k < 8; k++) { lsClock({ pos: 30 + k * 0.3, rate: 1.05 }); await sleep(300); }
+    await sleep(1200);
+    const dj = await page.evaluate(() => djBpm);
+    await page.evaluate(() => toggleSync(3));
+    await sleep(200);
+    const rate3 = await page.evaluate(() => effRate(decks[3]));
+    bridgeSend({ type: "ref", id: "tempo000002", state: "ready", bpm: 99, beat0: 0.1 });
+    await sleep(200);
+    const manual = await page.evaluate(() => decks[3].sourceBpm);
+    const shown = await page.evaluate(() => document.querySelector("#djBpm").textContent);
+    r = { auto, dj, rate3, manual, shown };
+    await page.evaluate(async k => {
+      if (decks[3].syncOn) toggleSync(3);
+      for (let i = 0; i < decks.length; i++) if (decks[i].id !== k.ids[i]) { if (k.ids[i]) await loadDeck(i, "https://www.youtube.com/watch?v=" + k.ids[i]); else ejectDeck(i); }
+      if (lsTarget !== k.ls) { if (lsTarget >= 0) lsRestoreBase(decks[lsTarget]); lsSetTarget(k.ls); }
+    }, keepIds);
+    await sleep(600);
+  }
+  check("tempo: a video's BPM and first beat come from the bridge", !!r && r.auto.bpm === 120 && r.auto.ph === 0.25 && r.auto.cls, JSON.stringify(r));
+  check("DJ BPM = LipSync deck's BPM x LipSync's rate (shown in the header)", !!r && Math.abs(r.dj - 126) < 0.05 && r.shown === "126.0", JSON.stringify(r));
+  check("SYNC deck plays at the DJ BPM (126 / 140)", !!r && Math.abs(r.rate3 - 0.9) < 0.002, JSON.stringify(r));
+  check("a BPM set by hand is not overwritten by the measurement", !!r && r.manual === 140, JSON.stringify(r));
+}
+
+// Phone link (docs/phone-link.md): the switch in 詳細 and the URL to give
+// the phone; a song from the phone opens the SHAZAM panel ("スマホ").
+{
+  const has = await page.evaluate(() => !!document.querySelector("#phoneBtn"));
+  let ok1 = false, ok2 = false, info = null;
+  if (has) {
+    bridgeIn.length = 0;
+    await page.evaluate(() => document.querySelector("#phoneBtn").click());
+    await sleep(150);
+    const asked = bridgeIn.some(m => m.type === "phone" && m.on === true);
+    bridgeSend({ type: "phone-info", on: true, urls: ["http://192.168.1.20:28780/phone?k=abc123"], key: "abc123", port: 28780 });
+    await sleep(150);
+    info = await page.evaluate(() => ({ btn: document.querySelector("#phoneBtn").textContent, url: document.querySelector("#phoneUrl").textContent, shown: !document.querySelector("#phoneUrl").hidden }));
+    ok1 = asked && info.btn === "スマホ連携 ON" && info.shown && info.url.includes("192.168.1.20:28780/phone?k=abc123");
+    await page.evaluate(() => shazamOpen(false));
+    bridgeSend({ type: "shazam", deck: null, req: "phone", source: "phone", found: true, confirmed: true, title: "Phone Song", artist: "P", pos: null, rate: 1,
+      candidates: [{ id: "phonecand01", title: "P「Phone Song」MV", channel: "P" }] });
+    await sleep(200);
+    ok2 = await page.evaluate(() => !document.querySelector("#shazamPanel").hidden && document.querySelector("#shzKind").textContent === "スマホ"
+      && document.querySelectorAll("#shzList .shz-item").length === 1);
+    bridgeSend({ type: "phone-info", on: false, urls: [], key: "abc123", port: 28780 });
+    await page.evaluate(() => shazamOpen(false));
+  }
+  check("phone link: the switch asks the bridge and shows the URL for the phone", ok1, JSON.stringify(info));
+  check("phone link: a song from the phone opens the panel (スマホ)", ok2);
 }
 
 // A detected song: candidate bar; "→ D2" loads it at the heard position

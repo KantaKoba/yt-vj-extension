@@ -14,7 +14,10 @@ if (typeof chrome === "undefined" || !chrome.storage) {
 }
 const COLORS = ["#c8ff00", "#00e5ff", "#ff7a00", "#ff2a4d"];
 const decks = [];
-let activeDeck = 0, targetBpm = 174, history = [];
+let activeDeck = 0, history = [];
+// DJ BPM: the LipSync deck's BPM x the rate LipSync follows (null until
+// LipSync tracks a video whose BPM is known). SYNC decks play at it.
+let djBpm = null, djBpmFrom = -1;
 const mix = { ch: [1, 0, 0, 0], bypass: [false, false, false, false], solo: -1 };
 let previewOn = true;
 // KEY target: the layer that contributes most to the picture once the
@@ -35,7 +38,7 @@ const $ = s => document.querySelector(s);
 
 function sendState() {
   bc.postMessage({
-    t: "state", targetBpm, activeDeck, blackout, crop, mix,
+    t: "state", targetBpm: djBpm, activeDeck, blackout, crop, mix,
     decks: decks.map(d => ({
       sync: d.sync, sourceBpm: d.sourceBpm, phaseRef: d.phaseRef
     }))
@@ -82,7 +85,7 @@ function holdToFire(btn, fn) {
 // measured and restored on LOAD, so a reused MV needs no re-tapping.
 function saveDeckPrefs(d) {
   if (!d.id) return;
-  chrome.storage.local.set({ ["v_" + d.id]: { sourceBpm: d.sourceBpm, phaseRef: d.phaseRef, cues: d.cues, lsOffset: d.lsOffset || 0 } });
+  chrome.storage.local.set({ ["v_" + d.id]: { sourceBpm: d.sourceBpm, phaseRef: d.phaseRef, cues: d.cues, lsOffset: d.lsOffset || 0, bpmManual: !!d.bpmManual, phaseManual: !!d.phaseManual } });
 }
 function makeDeck(i) {
   const d = {
@@ -211,7 +214,7 @@ function makeDeck(i) {
 
   el.querySelector(".loadbtn").onclick = () => loadDeck(i, d.urlInput.value);
   d.urlInput.addEventListener("keydown", e => { if (e.key === "Enter") loadDeck(i, d.urlInput.value); });
-  d.srcInput.addEventListener("input", () => { d.sourceBpm = parseFloat(d.srcInput.value) || d.sourceBpm; applyDeck(i); saveDeckPrefs(d); });
+  d.srcInput.addEventListener("input", () => { d.sourceBpm = parseFloat(d.srcInput.value) || d.sourceBpm; d.bpmManual = true; d.srcInput.classList.remove("auto"); applyDeck(i); saveDeckPrefs(d); });
   el.querySelector('[data-act="tapbpm"]').onclick = () => tapBpm(i);
   el.querySelector("[data-trim]").oninput = (e) => { d.trim = detent(e.target, [100], 3); el.querySelector(".trimVal").textContent = d.trim + "%"; applyDeck(i); sendStateSoon(); };
   el.querySelector('[data-act="trimreset"]').onclick = () => { d.trim = 100; el.querySelector("[data-trim]").value = 100; el.querySelector(".trimVal").textContent = "100%"; applyDeck(i); sendStateSoon(); };
@@ -272,17 +275,51 @@ function rebase(d, patch) {
   d.engine.syncNow();
   sendStateSoon();
 }
-function idealRate(d) { return d.sourceBpm > 0 ? targetBpm / d.sourceBpm : 1; }
+function idealRate(d) { return d.sourceBpm > 0 && djBpm ? djBpm / d.sourceBpm : 1; }
 function effRate(d) { return (d.syncOn ? idealRate(d) : 1) * (d.trim || 100) / 100; }
 // Master beat clock for SYNC phase alignment (target BPM domain).
 let masterStart = null;
+// With LipSync following a deck whose beat is known, the master beat is
+// that deck's beat (the DJ's beat): SYNC decks line up with the music.
 function masterBeatsNow() {
-  if (masterStart == null) return 0;
-  return (performance.now() - masterStart) / 1000 * targetBpm / 60;
+  const ls = djBpmFrom >= 0 ? decks[djBpmFrom] : null;
+  if (ls && ls.sync.id && ls.sourceBpm > 0) return (posOf(ls).pos - ls.phaseRef) * ls.sourceBpm / 60;
+  if (masterStart == null || !djBpm) return 0;
+  return (performance.now() - masterStart) / 1000 * djBpm / 60;
 }
 function alignMasterToDeck(d) {
+  if (!djBpm) return;
   const deckBeats = (posOf(d).pos - d.phaseRef) * d.sourceBpm / 60;
-  masterStart = performance.now() - deckBeats * 60 / targetBpm * 1000;
+  masterStart = performance.now() - deckBeats * 60 / djBpm * 1000;
+}
+// Follow the DJ: recompute once a second from the LipSync deck; SYNC
+// decks change rate only when the BPM moved by more than 0.1.
+function updateDjBpm() {
+  const d = lsTarget >= 0 ? decks[lsTarget] : null;
+  let v = null;
+  if (d && d.sync.id && d.sourceBpm > 0 && lsLast && lsLast.state === "track") v = Math.round(d.sourceBpm * (lsLast.rate || 1) * 10) / 10;
+  if (v == null) {
+    setTxt($("#djSrc"), djBpm ? "（保持）" : "LipSync 追従で決まる");
+    return;
+  }
+  djBpmFrom = lsTarget;
+  setTxt($("#djSrc"), `D${lsTarget + 1} から`);
+  if (djBpm == null || Math.abs(v - djBpm) > 0.1) {
+    djBpm = v;
+    decks.forEach((x, i) => { if (x.syncOn) applyDeck(i); });
+    sendStateSoon();
+  }
+}
+setInterval(updateDjBpm, 1000);
+// The MV's tempo, measured by the bridge from its analysis: used unless
+// the VJ set the BPM (TAP BPM / typed) or the bar head (TAP SYNC).
+function applyMeasuredTempo(m) {
+  decks.forEach((d, i) => {
+    if (d.id !== m.id || !(m.bpm > 0)) return;
+    if (!d.bpmManual) { d.sourceBpm = m.bpm; d.srcInput.value = m.bpm; d.srcInput.title = "自動で測った BPM（TAP BPM か入力で上書き）"; d.srcInput.classList.add("auto"); }
+    if (!d.phaseManual && m.beat0 != null) d.phaseRef = m.beat0;
+    applyDeck(i);
+  });
 }
 function toggleSync(i) {
   const d = decks[i];
@@ -318,6 +355,8 @@ function tapBpm(i) {
     const bpm = Math.round(60000 / avg * 10) / 10;
     if (bpm >= 40 && bpm <= 300) {
       d.sourceBpm = bpm;
+      d.bpmManual = true;
+      d.srcInput.classList.remove("auto");
       d.srcInput.value = bpm;
       b.textContent = "TAP " + bpm;
       applyDeck(i);
@@ -332,6 +371,7 @@ function tapSync(i) {
   // Manual phase sync: the tap moment becomes this deck's bar head.
   const d = decks[i];
   d.phaseRef = posOf(d).pos;
+  d.phaseManual = true;
   saveDeckPrefs(d);
   if (d.syncOn) alignMasterToDeck(d);
   const b = d.el.querySelector('[data-act="tapsync"]');
@@ -432,6 +472,16 @@ async function loadDeck(i, raw, startAt) {
   d.cues = pref && pref.cues || {};
   d.lsOffset = pref && pref.lsOffset || 0;
   if (pref) { d.sourceBpm = pref.sourceBpm || d.sourceBpm; d.srcInput.value = d.sourceBpm; }
+  // Set by hand earlier: keep it; otherwise the bridge's measurement
+  // (sent with 'ready') fills it in.
+  d.bpmManual = !!(pref && pref.bpmManual);
+  d.phaseManual = !!(pref && pref.phaseManual);
+  d.srcInput.classList.remove("auto");
+  const known = lsRefs[id];
+  if (known && known.bpm > 0) {
+    if (!d.bpmManual) { d.sourceBpm = known.bpm; d.srcInput.value = known.bpm; d.srcInput.classList.add("auto"); }
+    if (!d.phaseManual && known.beat0 != null) d.phaseRef = known.beat0;
+  }
   d.sync = { id, currentTime: Math.max(0, startAt || 0), baseTime: Date.now(), rate: effRate(d), paused: false, duration: 0, volume: d.volume, muted: d.muted, ccOn: d.ccOn, fx: d.fx, loop: null, loopStart: 0, loopEnd: 0 };
   d._freshLoad = true;
   d._freshStart = { pos: Math.max(0, startAt || 0), at: Date.now() };
@@ -800,7 +850,7 @@ async function lsConnect() {
   lsWs.onmessage = ev => {
     let m; try { m = JSON.parse(ev.data); } catch (e) { return; }
     if (m.type === "clock") lsOnClock(m);
-    else if (m.type === "ref") { lsRefs[m.id] = { state: m.state, code: m.code, msg: m.msg }; lsShowState(); }
+    else if (m.type === "ref") { lsRefs[m.id] = { state: m.state, code: m.code, msg: m.msg, bpm: m.bpm, beat0: m.beat0 }; lsShowState(); if (m.state === "ready" && m.bpm) applyMeasuredTempo(m); }
     else if (m.type === "level") lsShowLevel(m);
     else if (m.type === "devices") lsShowDevices(m);
     else if (m.type === "pool") poolShow(m);
@@ -814,6 +864,7 @@ async function lsConnect() {
     else if (m.type === "shazam") shazamShow(m);
     else if (m.type === "shazam-progress") { if (m.req === shazamReq && shazamBusy) shzSay(`聞き取り中… ${m.sec}秒`); }
     else if (m.type === "shazam-state") { shazamAuto = !!m.on; shazamAutoBtnShow(); }
+    else if (m.type === "phone-info") phoneShow(m);
     else if (m.type === "detect-state") { detectOn = !!m.on; detectBtnShow(); if (!detectOn) detectShow({ id: null }); }
   };
   lsWs.onclose = () => {
@@ -1122,6 +1173,12 @@ function shazamShow(m) {
     shazamList(m);
     return;
   }
+  if (m.source === "phone") {
+    // from the phone's Shazam app: shown at once (the VJ asked for it)
+    shazamOpen(true);
+    shazamList(m);
+    return;
+  }
   if (m.req !== shazamReq) return;
   clearTimeout(shazamAsk._t);
   shazamDone();
@@ -1138,7 +1195,7 @@ function shazamShow(m) {
 function shazamList(m) {
   shazamCur = m;
   const name = (m.source === "pool" ? "プール: " : "") + (m.artist ? `${m.title} / ${m.artist}` : m.title);
-  setTxt($("#shzKind"), m.auto ? "自動" : "");
+  setTxt($("#shzKind"), m.source === "phone" ? "スマホ" : m.auto ? "自動" : "");
   setTxt($("#shzSong"), name + (m.title_en && m.title_en !== m.title ? `（${m.title_en}）` : ""));
   $("#shzSong").title = $("#shzSong").textContent;
   shzSay(m.confirmed === false ? "未確認（Shazam が1回だけ答えた。カバー版のこともある）" : (m.candidates || []).length ? "読み込むデッキを選んでね" : "動画が見つからない", m.confirmed === false);
@@ -1188,6 +1245,19 @@ async function shazamLoad(i, id, m) {
   await loading;
   shazamMarkDecks();
 }
+// Phone link (docs/phone-link.md): the phone's Shazam app sends songs.
+let phoneOn = false;
+function phoneShow(m) {
+  phoneOn = !!m.on;
+  const b = $("#phoneBtn");
+  b.textContent = phoneOn ? "スマホ連携 ON" : "スマホ連携 OFF";
+  b.classList.toggle("active", phoneOn);
+  const u = $("#phoneUrl");
+  u.textContent = phoneOn ? ((m.urls || []).join("\n") || `この PC の IP アドレス:${m.port}/phone?k=${m.key}`) : "";
+  u.hidden = !phoneOn;
+  setTxt($("#phoneErr"), m.error ? "受け付けられない: " + m.error : "");
+}
+$("#phoneBtn").onclick = () => { if (lsWs) lsSend({ type: "phone", on: !phoneOn }); };
 function shazamAutoBtnShow() {
   const b = $("#shazamAutoBtn");
   if (!b) return;
@@ -1363,7 +1433,6 @@ document.addEventListener("keydown", e => {
   else if (e.key === "ArrowRight") nudge(i, e.shiftKey ? 100 : e.altKey ? 5000 : 1000);
   else if (e.key.toLowerCase() === "b") $("#blackoutBtn").click();
   else if (e.key.toLowerCase() === "m") toggleMute(i);
-  else if (e.key.toLowerCase() === "t") $("#tapBtn").click();
   else if (e.key.toLowerCase() === "h") $("#historyDrawer").classList.toggle("open");
   else if (e.key === "/") { e.preventDefault(); openSearchWindow(); }
   else if (e.key.toLowerCase() === "z") lsNudgeOffset(e.shiftKey ? -0.02 : -0.1);
@@ -1372,21 +1441,6 @@ document.addEventListener("keydown", e => {
 });
 
 // Header controls
-$("#targetBpm").addEventListener("input", e => {
-  targetBpm = parseFloat(e.target.value) || targetBpm;
-  chrome.storage.local.set({ targetBpm });
-  decks.forEach((d, i) => applyDeck(i));
-});
-let taps = [];
-$("#tapBtn").onclick = () => {
-  const now = performance.now(); taps = taps.filter(t => now - t < 3000); taps.push(now);
-  if (taps.length > 1) {
-    targetBpm = Math.round(60000 / ((taps[taps.length-1] - taps[0]) / (taps.length - 1)) * 10) / 10;
-    $("#targetBpm").value = targetBpm;
-    chrome.storage.local.set({ targetBpm });
-    decks.forEach((d, i) => applyDeck(i));
-  }
-};
 $("#blackoutBtn").onclick = () => { blackout = !blackout; $("#blackoutBtn").classList.toggle("active", blackout); sendStateSoon(); };
 $("#labelBtn").onclick = () => { showLabel = !showLabel; $("#labelBtn").classList.toggle("active", showLabel); };
 $("#cropBtn").onclick = () => { crop = !crop; $("#cropBtn").classList.toggle("active", crop); $("#previewStage").classList.toggle("crop", crop); sendStateSoon(); };
@@ -1644,8 +1698,7 @@ $("#openOutputBtn").onclick = openOutputTab;
   } catch (e) {}
 })();
 document.querySelector("#verBadge").textContent = "現在 v" + chrome.runtime.getManifest().version;
-chrome.storage.local.get(["targetBpm", "ytjHistory"], out => {
-  if (out.targetBpm) { targetBpm = out.targetBpm; $("#targetBpm").value = targetBpm; }
+chrome.storage.local.get(["ytjHistory"], out => {
   history = out.ytjHistory || [];
   makeDeck(0); makeDeck(1); makeDeck(2); makeDeck(3);
   buildMixer();
@@ -1733,8 +1786,9 @@ function infoTick() {
   setTxt($("#stLayers"), "LAYERS " + (vis.join("+") || "—"));
   setTxt($("#pvLayers"), vis.join("+") || "—");
   setTxt($("#pvFps"), String(previewOn ? pvFps : 0));
-  setTxt($("#sysGhost"), String(Math.round(targetBpm)));
-  setDd($("#sysBpm"), Number(targetBpm).toFixed(1));
+  setTxt($("#sysGhost"), djBpm ? String(Math.round(djBpm)) : "—");
+  setDd($("#sysBpm"), djBpm ? Number(djBpm).toFixed(1) : "—");
+  setTxt($("#djBpm"), djBpm ? Number(djBpm).toFixed(1) : "—");
   const outOn = decks.some(d => d._outAt && now - d._outAt < 2000);
   setDd($("#sysOut"), outOn ? "ONLINE" : "NO SIGNAL", outOn);
   setDd($("#sysPv"), previewOn ? pvFps + " FPS" : "OFF", previewOn);
@@ -1753,7 +1807,7 @@ function infoTick() {
     setTxt(r.querySelector('[data-v="blend"]'), BLEND_EN[d.fx.blend] || String(d.fx.blend).toUpperCase());
     const ok = d._outAt && now - d._outAt < 2000 && d.outState === 1;
     setTxt(r.querySelector('[data-v="out"]'), d.sync.id ? (ok ? "OUT ● SYNC" : "OUT ○ IDLE") : "OUT —");
-    setTxt(r.querySelector('[data-v="ratio"]'), d.sync.id ? `${d.sourceBpm} → ${targetBpm}` : "—");
+    setTxt(r.querySelector('[data-v="ratio"]'), d.sync.id ? `${d.sourceBpm} → ${djBpm ?? "—"}` : "—");
   });
 }
 {

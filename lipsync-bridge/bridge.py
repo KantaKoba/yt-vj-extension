@@ -31,7 +31,8 @@ WebSocket ws://127.0.0.1:8765 (JSON, field `type`)
     clock {pos, rate, playing, conf, state, hold}   ~30Hz
         pos: MV seconds of what is heard now (extrapolated); state:
         search|track|wait; hold=true means "do not move the video"
-    ref {id, state: loading|ready|error, code, msg}
+    ref {id, state: loading|ready|error, code, msg, bpm, beat0, bpm_conf}
+        bpm / beat0: the MV's tempo and first beat (tempo.py), when ready
     level {db, quiet, silent}                       ~5Hz
     devices {list:[{id,name,default}], current, error}
     status {msg}
@@ -56,6 +57,10 @@ WebSocket ws://127.0.0.1:8765 (JSON, field `type`)
             candidates:[{id,title,channel,duration,score,motion}], error}
         pos: original-recording seconds of what is heard now (pool: MV)
     shazam-state {on}
+  phone link (docs/phone-link.md)
+    console -> bridge: phone {on}
+    bridge -> console: phone-info {on, urls, key, port, error}
+    songs from the phone arrive as  shazam {source: "phone", req: "phone", ...}
 """
 import argparse
 import asyncio
@@ -71,10 +76,12 @@ from features import extract, last_frame_lag, resample, SR, FPS
 from matcher import Matcher
 from pool import Identifier, Pool
 import native
+import phone
 import shazam
+import tempo
 import tools
 
-BRIDGE_VERSION = "0.5.4"
+BRIDGE_VERSION = "0.6.0"
 
 SPAN_S = 14.0         # audio kept for feature extraction
 LIVE_S = 12.0         # features handed to the matcher
@@ -178,6 +185,14 @@ class Bridge:
         self.shazam_auto = True if auto is None else bool(auto)
         self.shazam_hints = {}     # video id -> (pos, rate, t): LipSync search hint
         self.shazam_auto_last = None
+        self.tempos = {}           # video id -> (bpm, first beat s, confidence)
+        # Phone link (docs/phone-link.md): off until the VJ turns it on.
+        st = tools.load_settings()
+        self.phone_key = st.get("phone_key") or phone.new_key()
+        if not st.get("phone_key"):
+            tools.save_settings(phone_key=self.phone_key)
+        self.phone_on = bool(st.get("phone_on"))
+        self.phone = None
 
     # ---------- audio ----------
     def push_samples(self, block, t=None):
@@ -225,11 +240,36 @@ class Bridge:
             self.last_clock = (t_frame, m.pos, m.rate, True, m.conf, m.state)
 
     # ---------- reference ----------
+    def _ready_msg(self, video_id):
+        """'ready', with the MV's tempo when known (SYNC decks follow the
+        DJ's BPM = this BPM x the rate LipSync follows)."""
+        m = {"type": "ref", "id": video_id, "state": "ready"}
+        t = self.tempos.get(video_id)
+        if t:
+            m.update(bpm=t[0], beat0=t[1], bpm_conf=t[2])
+        return m
+
+    async def _measure_tempo(self, video_id, feats):
+        if video_id in self.tempos:
+            return
+        try:
+            t = await asyncio.to_thread(tempo.estimate, feats)
+        except Exception as e:
+            print(f"[lipsync] tempo {video_id}: {e}")
+            t = None
+        if t:
+            self.tempos[video_id] = t
+
     async def load_ref(self, video_id):
         r = self.refs.get(video_id)
         if r and r["state"] in ("loading", "ready"):
             if r["state"] == "ready":
-                await self.broadcast({"type": "ref", "id": video_id, "state": "ready"})
+                if video_id not in self.tempos:
+                    try:
+                        await self._measure_tempo(video_id, await asyncio.to_thread(tools.fetch_reference, video_id))
+                    except Exception:
+                        pass
+                await self.broadcast(self._ready_msg(video_id))
             return
         self.refs[video_id] = {"state": "loading"}
         await self.broadcast({"type": "ref", "id": video_id, "state": "loading"})
@@ -237,8 +277,9 @@ class Bridge:
             feats = await asyncio.to_thread(tools.fetch_reference, video_id)
             self.refs[video_id] = {"state": "ready"}
             self.ident.set_ref(video_id, feats)
+            await self._measure_tempo(video_id, feats)
             del feats
-            await self.broadcast({"type": "ref", "id": video_id, "state": "ready"})
+            await self.broadcast(self._ready_msg(video_id))
         except tools.RefError as e:
             self.refs[video_id] = {"state": "error", "code": e.code, "msg": str(e)}
             await self.broadcast({"type": "ref", "id": video_id, "state": "error", "code": e.code, "msg": str(e)[-200:]})
@@ -456,6 +497,46 @@ class Bridge:
             print(f"[lipsync] shazam (auto): {res['title']} / {res['artist']}")
             await self.broadcast(self._shazam_msg(res, auto=True))
 
+    # ---------- phone link ----------
+    def _phone_info(self):
+        urls = [f"http://{ip}:{self.phone.port if self.phone else phone.PORT}/phone?k={self.phone_key}" for ip in phone.lan_addresses()]
+        return {"type": "phone-info", "on": bool(self.phone and self.phone.server), "urls": urls, "key": self.phone_key,
+                "port": self.phone.port if self.phone else phone.PORT, "error": self.phone.error if self.phone else None}
+
+    async def set_phone(self, on):
+        self.phone_on = bool(on)
+        tools.save_settings(phone_on=self.phone_on)
+        if self.phone_on and not (self.phone and self.phone.server):
+            self.phone = phone.PhoneLink(self.phone_key, self.phone_song, host=getattr(self, "phone_host", "0.0.0.0"),
+                                         port=getattr(self, "phone_port", phone.PORT))
+            if not await self.phone.start():
+                print(f"[lipsync] phone link: could not listen ({self.phone.error})")
+        elif not self.phone_on and self.phone:
+            await self.phone.stop()
+        await self.broadcast(self._phone_info())
+
+    async def phone_song(self, title, artist, link, raw):
+        """A song from the phone's Shazam: find its videos like a Shazam
+        answer (no position: the MV starts from the top, LipSync finds
+        the place)."""
+        key = phone.track_key(link)
+        if key and (not artist or not title):
+            try:
+                t = await asyncio.wait_for(shazam._client("ja-JP", "JP").track_about(int(key)), 10)
+                title, artist = t.get("title") or title, t.get("subtitle") or artist
+            except Exception as e:
+                print(f"[lipsync] phone: track {key}: {e}")
+        m = {"key": key or f"phone:{title}|{artist}", "title": title, "artist": artist, "genre": "", "offset": None, "timeskew": 0.0}
+        en, cands, err = await self.shazam._videos(m)
+        res = {"found": True, "confirmed": True, "source": "phone", "title": title, "artist": artist, "title_en": en,
+               "pos": 0.0, "t": time.monotonic(), "rate": 1.0, "has_pos": False, "candidates": [dict(c) for c in cands]}
+        if err:
+            res["search_error"] = err
+        print(f"[lipsync] phone: {title} / {artist}, {len(cands)} videos")
+        await self.broadcast(self._shazam_msg(res, req="phone"))
+        for c in cands[:2]:
+            asyncio.create_task(self.load_ref(c["id"]))
+
     # ---------- devices ----------
     async def send_devices(self, ws=None, error=None):
         try:
@@ -549,11 +630,13 @@ class Bridge:
         self.last_client_at = time.monotonic()
         try:
             for vid, r in self.refs.items():
-                await ws.send(json.dumps({"type": "ref", "id": vid, "state": r["state"],
-                                          "code": r.get("code"), "msg": r.get("msg")}))
+                m = self._ready_msg(vid) if r["state"] == "ready" else {"type": "ref", "id": vid, "state": r["state"],
+                                                                         "code": r.get("code"), "msg": r.get("msg")}
+                await ws.send(json.dumps(m))
             await self.send_pool(ws)
             await ws.send(json.dumps({"type": "detect-state", "on": self.detect_on}))
             await ws.send(json.dumps({"type": "shazam-state", "on": self.shazam_auto}))
+            await ws.send(json.dumps(self._phone_info()))
             async for raw in ws:
                 try:
                     m = json.loads(raw)
@@ -601,6 +684,8 @@ class Bridge:
                     self.shazam_auto = bool(m.get("on"))
                     tools.save_settings(shazam_auto=self.shazam_auto)
                     await self.broadcast({"type": "shazam-state", "on": self.shazam_auto})
+                elif t == "phone":
+                    asyncio.create_task(self.set_phone(m.get("on")))
                 elif t == "hello" and m.get("ext"):
                     asyncio.create_task(self.hello(ws, m["ext"]))
         finally:
@@ -902,6 +987,8 @@ async def main():
                 pass
             bridge.loop.call_soon_threadsafe(setattr, bridge, "native_open", False)
         threading.Thread(target=watch_pipe, daemon=True).start()
+    if bridge.phone_on:
+        await bridge.set_phone(True)
     tasks = [bridge.clock_loop(), bridge.level_loop(), bridge.tick_loop(), bridge.pool_worker(), bridge.detect_loop(), bridge.shazam_loop(),
              bridge.idle_loop(is_native or args.exit_when_idle)]
     if args.simulate:

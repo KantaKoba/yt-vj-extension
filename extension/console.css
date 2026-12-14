@@ -326,3 +326,14 @@ button.hold.holding::after{width:100%;transition:width .6s linear}
 .shzDecks button{min-height:26px;padding:2px 0;font-size:12px;font-family:var(--font-num)}
 .shzDecks button.airdeck{border-color:var(--warn);color:var(--warn)}
 .shzDecks button.live{border-color:var(--accent);color:var(--accent)}
+
+/* DJ BPM (header): read-only, from the LipSync deck */
+.target-box .djLbl{color:var(--muted);letter-spacing:.18em}
+.target-box .djVal{font-family:var(--font-num);font-size:30px;color:var(--accent);min-width:3.5em}
+.target-box #djSrc{color:var(--muted)}
+/* a BPM measured by the bridge (not set by hand) */
+input.auto{border-style:dashed}
+
+/* phone link (docs/phone-link.md) */
+#phoneUrl{white-space:pre-wrap;word-break:break-all;user-select:all;margin:4px 0 0;color:var(--accent);font-size:11px}
+#phoneUrl[hidden]{display:none}

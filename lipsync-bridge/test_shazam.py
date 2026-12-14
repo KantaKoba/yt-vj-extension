@@ -325,6 +325,15 @@ async def bridge_checks():
                     hinted = br.matcher.hint_ is not None or br.matcher.state == "track"
                     break
             check("choosing the candidate arms LipSync with Shazam's hint", hinted is True)
+            # the MV's tempo comes with 'ready' (the test audio beats at 120)
+            await ws.send(json.dumps({"type": "prefetch", "id": vid}))
+            rm = None
+            t_end = time.monotonic() + 8
+            while time.monotonic() < t_end and not rm:
+                m = json.loads(await asyncio.wait_for(ws.recv(), 5))
+                if m["type"] == "ref" and m["id"] == vid and m["state"] == "ready" and m.get("bpm"):
+                    rm = m
+            check("'ready' carries the MV's BPM and first beat", rm and abs(rm["bpm"] - 120) < 0.5 and rm.get("beat0") is not None, json.dumps(rm))
             # a pool song: answered at once from the pool's own detection
             br.pool.items["poolsong001"] = {"title": "Pool Song", "state": "ready", "code": None, "added": 0}
             br.ident.current = {"id": "poolsong001", "pos": 33.0, "rate": 1.0, "t": time.monotonic(), "score": 0.5}
