@@ -49,11 +49,14 @@ jobs:
           python -B test_bridge.py
           python -B test_bridge_pool.py
           python -B test_native.py
+          python -B test_decode.py
+          python -B test_shazam.py
 
       - name: Build
         run: |
           pyinstaller --noconfirm --clean --onedir --console --name ytvj-lipsync `
             --collect-all yt_dlp_ejs --collect-all sounddevice --collect-all av `
+            --collect-all shazamio --collect-all shazamio_core `
             --collect-submodules websockets bridge.py
 
       - name: Self test of the build
@@ -72,6 +75,13 @@ jobs:
         continue-on-error: true
         run: |
           .\dist\ytvj-lipsync\ytvj-lipsync.exe --list-playlist "https://www.youtube.com/playlist?list=PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI"
+
+      - name: Reference fetch through the build (network; informative only)
+        continue-on-error: true
+        run: |
+          $env:YTVJ_LIPSYNC_CACHE = "$env:RUNNER_TEMP\refs-check"
+          .\dist\ytvj-lipsync\ytvj-lipsync.exe --prefetch YbyjjPC6wUQ --prefetch by4SYYWlhEs
+          Get-ChildItem $env:YTVJ_LIPSYNC_CACHE -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "cached: $($_.Name) $($_.Length)" }
 
       - name: Package
         run: |

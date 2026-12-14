@@ -812,6 +812,79 @@ bridgeSend({ type: "detect-state", on: true });
 await sleep(150);
 check("auto-detect toggle", askedOn && await page.evaluate(() => document.querySelector("#detectBtn")?.textContent === "自動検出 ON"));
 await tclick("#poolClose");
+// Shazam (docs/shazam-study.md): SHAZAM on a deck asks the bridge; the
+// answer loads the top MV candidate into that deck at the heard position
+// and gives it LipSync. A deck on air waits for LOAD. Automatic answers
+// wait in the bar under the preview. The heard position must survive
+// the video's first play (it used to restart at 0:00 then).
+{
+  const air = await page.evaluate(() => decks.map((d, i) => typeof ytvjEffOpacity === "function" && ytvjEffOpacity(mix, i) > 0.02));
+  const off = air.indexOf(false), on = air.indexOf(true);
+  const hasShz = await page.evaluate(() => !!document.querySelector('[data-act="shazam"]'));
+  const keep = await page.evaluate(() => ({ ids: decks.map(d => d.id), ls: lsTarget }));
+  let okDeck = false, okAir = false, okAuto = false, okMiss = false, detail = "";
+  if (hasShz && off >= 0) {
+    bridgeIn.length = 0;
+    await page.evaluate(n => decks[n].shzBtn.click(), off);
+    await sleep(150);
+    const req = bridgeIn.find(m => m.type === "shazam");
+    if (req) bridgeSend({ type: "shazam", deck: req.deck, req: req.req, found: true, title: "Song S", artist: "Band", pos: 42.0, rate: 1.0,
+      candidates: [{ id: "shzcand0001", title: "Band「Song S」MV", channel: "Band" }, { id: "shzcand0002", title: "alt", channel: "x" }] });
+    let st = null;
+    for (let k = 0; k < 60; k++) { st = await page.evaluate(n => ({ id: decks[n].id, ls: lsTarget, dur: decks[n].sync.duration, pos: decks[n].sync ? ytvjExpected(decks[n].sync, Date.now()) : null, pick: decks[n].shzPick.options.length }), off); if (st.id === "shzcand0001" && st.dur > 0) break; await sleep(100); }
+    okDeck = !!req && req.deck === off && st.id === "shzcand0001" && st.ls === off && st.pick === 2 && st.pos > 41 && st.pos < 46;
+    detail += `deck ${JSON.stringify(req)} ${JSON.stringify(st)}; `;
+  }
+  if (hasShz && on >= 0) {
+    bridgeIn.length = 0;
+    const before = await page.evaluate(n => decks[n].id, on);
+    await page.evaluate(n => decks[n].shzBtn.click(), on);
+    await sleep(150);
+    const req = bridgeIn.find(m => m.type === "shazam");
+    if (req) bridgeSend({ type: "shazam", deck: req.deck, req: req.req, found: true, title: "Song T", artist: "Band", pos: 10, rate: 1,
+      candidates: [{ id: "shzcand0003", title: "Band「Song T」MV", channel: "Band" }] });
+    await sleep(400);
+    const waited = await page.evaluate(n => ({ id: decks[n].id, load: !decks[n].shzLoadBtn.hidden }), on);
+    await page.evaluate(n => decks[n].shzLoadBtn.click(), on);
+    let after = null;
+    for (let k = 0; k < 30; k++) { after = await page.evaluate(n => decks[n].id, on); if (after === "shzcand0003") break; await sleep(100); }
+    okAir = waited.id === before && waited.load && after === "shzcand0003";
+    detail += `onair ${JSON.stringify(waited)} -> ${after}; `;
+  }
+  if (hasShz) {
+    bridgeSend({ type: "shazam", deck: null, auto: true, found: true, title: "Auto Song", artist: "A", pos: 5, rate: 1, candidates: [{ id: "shzcand0004", title: "A「Auto Song」", channel: "A" }] });
+    await sleep(200);
+    const bar = await page.evaluate(() => ({ shown: !document.querySelector("#shazamBar").hidden, n: document.querySelectorAll("#shazamBar .shzBtns button").length }));
+    await page.evaluate(() => document.querySelectorAll("#shazamBar .shzBtns button")[2].click());
+    let id2 = null;
+    for (let k = 0; k < 30; k++) { id2 = await page.evaluate(() => decks[2].id); if (id2 === "shzcand0004") break; await sleep(100); }
+    okAuto = bar.shown && bar.n === 4 && id2 === "shzcand0004" && await page.evaluate(() => document.querySelector("#shazamBar").hidden);
+    detail += `auto ${JSON.stringify(bar)} ${id2}; `;
+    bridgeIn.length = 0;
+    await page.evaluate(() => decks[3].shzBtn.click());
+    await sleep(150);
+    const req = bridgeIn.find(m => m.type === "shazam");
+    if (req) bridgeSend({ type: "shazam", deck: req.deck, req: req.req, found: false, error: "nomatch" });
+    await sleep(200);
+    okMiss = await page.evaluate(() => decks[3].shzStateEl.textContent.includes("見つからない") && !decks[3].shzBtn.disabled);
+    await tclick("#shazamAutoBtn");
+    await sleep(150);
+    okMiss = okMiss && bridgeIn.some(m => m.type === "shazam-auto" && m.on === false);
+  }
+  // Put the decks back for the tests that follow.
+  await page.evaluate(async k => {
+    for (let i = 0; i < decks.length; i++) {
+      if (decks[i].id !== k.ids[i] && k.ids[i]) await loadDeck(i, "https://www.youtube.com/watch?v=" + k.ids[i]);
+    }
+    if (lsTarget !== k.ls) { if (lsTarget >= 0) lsRestoreBase(decks[lsTarget]); lsSetTarget(k.ls); }
+  }, keep);
+  await sleep(800);
+  check("Shazam: a deck's answer loads its top MV at the heard position, with LipSync", okDeck, detail);
+  check("Shazam: a deck on air waits for LOAD", okAir);
+  check("Shazam: automatic answer waits under the preview, → Dn loads it", okAuto);
+  check("Shazam: no match is said on the deck; auto toggle reaches the bridge", okMiss);
+}
+
 // A detected song: candidate bar; "→ D2" loads it at the heard position
 // and starts LipSync there.
 bridgeIn.length = 0;

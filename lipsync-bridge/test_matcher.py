@@ -128,6 +128,41 @@ def scenario_repeat(ref_rep, ref_rep_f):
     assert worst < 1.0, "locked onto the repeated copy"
 
 
+ref_f_audio = []
+
+
+def scenario_hint(ref_rep, ref_rep_f):
+    """Shazam's position settles an exact repeat (10-20s copied to 50-60s):
+    without it the two places tie and nothing locks; with it the right
+    one locks."""
+    dj, truth = dj_stream(ref_rep, [(0.0, 12.0, 1.02)], 14.0)
+    plain = Matcher(ref_rep_f)
+    plain_locked = [res for _, res in run(plain, dj, 14.0) if res]
+    hinted = Matcher(ref_rep_f)
+    hinted.hint(12.0 - 0.8, 1.02, 0.0)      # Shazam: original 0.8s earlier
+    worst, first = 0.0, None
+    for t, res in run(hinted, dj, 14.0):
+        if res:
+            first = t if first is None else first
+            worst = max(worst, abs(res[0] - truth(t)))
+    print(f"  without hint locked={bool(plain_locked)}; with hint first lock at {first}s, worst error {worst:.3f}s")
+    assert first is not None and first < 8.0 and worst < 0.3, "hint did not lead to the right place"
+
+
+def scenario_hint_wrong(ref_f):
+    """A hint far from the truth must not stop the normal search."""
+    dj, truth = dj_stream(ref_f_audio[0], [(0.0, 37.0, 1.0)], 34.0)
+    m = Matcher(ref_f)
+    m.hint(85.0, 1.0, 0.0)
+    got = None
+    for t, res in run(m, dj, 34.0):
+        if res and abs(res[0] - truth(t)) < 0.3:
+            got = t
+            break
+    print(f"  locked correctly at {got}s despite the wrong hint")
+    assert got is not None, "never locked after the hint expired"
+
+
 def scenario_unrelated(ref_f):
     other = make_ref_audio(30, seed=99)
     dj, _ = dj_stream(other, [(0.0, 2.0, 1.0)], 14.0, seed=5)
@@ -140,6 +175,7 @@ def scenario_unrelated(ref_f):
 def main():
     ref = make_ref_audio()
     ref_f = extract(ref)
+    ref_f_audio[:] = [ref]
     rep = ref.copy()
     rep[50 * SR:60 * SR] = ref[10 * SR:20 * SR]
     rep_f = extract(rep)
@@ -151,6 +187,8 @@ def main():
         ("tempo change 1.00 -> 1.04", scenario_tempo_change, (ref, ref_f)),
         ("repeated section", scenario_repeat, (rep, rep_f)),
         ("unrelated audio", scenario_unrelated, (ref_f,)),
+        ("Shazam hint settles a repeated section", scenario_hint, (rep, rep_f)),
+        ("wrong Shazam hint expires", scenario_hint_wrong, (ref_f,)),
     ]:
         print(name)
         try:

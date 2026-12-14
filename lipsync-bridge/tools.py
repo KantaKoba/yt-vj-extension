@@ -96,7 +96,7 @@ CACHE_MAX_BYTES = 800 * 1024 * 1024
 
 
 class RefError(Exception):
-    """Reference fetch failed. code: age | unavailable | ytdlp | runtime | rate | other."""
+    """Reference fetch failed. code: age | unavailable | ytdlp | runtime | rate | decode | other."""
     def __init__(self, code, msg):
         super().__init__(msg)
         self.code = code
@@ -135,39 +135,50 @@ def prune_cache(keep=()):
                 pass
 
 
-def decode_to_16k_mono(path):
-    """Decode an audio file to 16kHz mono float32. Tries PyAV, then
-    ffmpeg, then the stdlib wave module (WAV only)."""
+def decode_to_16k_mono(path, allow_ffmpeg=True):
+    """Decode an audio file to 16kHz mono float32. Tries PyAV (the only
+    decoder in the Windows build), then ffmpeg, then the stdlib wave
+    module (WAV only). When all fail, says why each one did."""
+    why = []
     try:
         import av
-        container = av.open(path)
-        stream = container.streams.audio[0]
-        resampler = av.AudioResampler(format="fltp", layout="mono", rate=SR)
-        chunks = []
-        for frame in container.decode(stream):
-            for out in resampler.resample(frame):
+        with av.open(path) as container:
+            stream = container.streams.audio[0]
+            resampler = av.AudioResampler(format="fltp", layout="mono", rate=SR)
+            chunks = []
+            for frame in container.decode(stream):
+                for out in resampler.resample(frame):
+                    chunks.append(out.to_ndarray()[0])
+            for out in resampler.resample(None):   # flush
                 chunks.append(out.to_ndarray()[0])
         if chunks:
             return np.concatenate(chunks).astype(np.float32)
-    except Exception:
-        pass
+        why.append("av: no audio frames")
+    except Exception as e:
+        why.append(f"av: {type(e).__name__}: {e}")
+    if allow_ffmpeg:
+        try:
+            out = subprocess.run(
+                ["ffmpeg", "-v", "error", "-i", path, "-ac", "1", "-ar", str(SR),
+                 "-f", "f32le", "-"],
+                capture_output=True, timeout=120)
+            if out.returncode == 0 and out.stdout:
+                return np.frombuffer(out.stdout, dtype=np.float32).copy()
+            why.append(f"ffmpeg: exit {out.returncode}")
+        except Exception as e:
+            why.append(f"ffmpeg: {type(e).__name__}")
     try:
-        out = subprocess.run(
-            ["ffmpeg", "-v", "error", "-i", path, "-ac", "1", "-ar", str(SR),
-             "-f", "f32le", "-"],
-            capture_output=True, timeout=120)
-        if out.returncode == 0 and out.stdout:
-            return np.frombuffer(out.stdout, dtype=np.float32).copy()
-    except Exception:
-        pass
-    with wave.open(path, "rb") as w:
-        raw = w.readframes(w.getnframes())
-        dtype = {1: np.int8, 2: np.int16, 4: np.int32}[w.getsampwidth()]
-        data = np.frombuffer(raw, dtype=dtype).astype(np.float32)
-        if w.getnchannels() > 1:
-            data = data.reshape(-1, w.getnchannels()).mean(axis=1)
-        data /= float(np.iinfo(dtype).max)
-        return resample(data, w.getframerate())
+        with wave.open(path, "rb") as w:
+            raw = w.readframes(w.getnframes())
+            dtype = {1: np.int8, 2: np.int16, 4: np.int32}[w.getsampwidth()]
+            data = np.frombuffer(raw, dtype=dtype).astype(np.float32)
+            if w.getnchannels() > 1:
+                data = data.reshape(-1, w.getnchannels()).mean(axis=1)
+            data /= float(np.iinfo(dtype).max)
+            return resample(data, w.getframerate())
+    except Exception as e:
+        why.append(f"wave: {e}")
+    raise RefError("decode", f"cannot decode {os.path.basename(path)}: " + "; ".join(why))
 
 
 def features_from_file(path):
@@ -244,7 +255,9 @@ def fetch_reference(video_id, log=print):
         return np.load(cp).astype(np.float32)
     os.makedirs(CACHE_DIR, exist_ok=True)
     url = f"https://www.youtube.com/watch?v={video_id}"
-    with tempfile.TemporaryDirectory() as td:
+    # ignore_cleanup_errors: on Windows a file still open (a decoder that
+    # did not close it) cannot be deleted; that must not fail the song.
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
         tmpl = os.path.join(td, "audio.%(ext)s")
         log(f"[lipsync] fetching reference audio: {video_id}")
         try:

@@ -1,4 +1,4 @@
-# LipSync bridge v0.4.2
+# LipSync bridge v0.5.0
 
 DJ が流している音を VJ の PC で聞き取り、MV の「今どこか」を自動で合わせるためのローカルブリッジです。YT-VJ BPM Sync 拡張の LIPSYNC 機能と連携します。仕様は `docs/phase5-lipsync-spec.md` の 9章にあります。
 
@@ -22,7 +22,7 @@ DJ が流している音を VJ の PC で聞き取り、MV の「今どこか」
 
 - yt-dlp が YouTube で使う JavaScript 実行環境（Deno）が PC に無ければ、最初に MV を解析するときに自動でダウンロードします（`%USERPROFILE%\.ytvj-lipsync\tools\`）。
 - Windows の「サウンド設定 → 入力 → マイクのプロパティ」で、ノイズ抑制などの「音声の拡張」を OFF にする（音楽が削られて照合しにくくなるため）。
-- コンソールの「詳細」に「LIPSYNC補助: 接続中 v0.4.2（自動起動）」と出ていれば準備完了。「未導入（update.bat を実行）」と出たら、`update.bat` をもう一度実行する。それでも直らなければ、表示にマウスを乗せて出る文（理由とコンソールの ID）と、update.bat の窓の「auto-start registered for:」の行を見比べる。
+- コンソールの「詳細」に「LIPSYNC補助: 接続中 v0.5.0（自動起動）」と出ていれば準備完了。「未導入（update.bat を実行）」と出たら、`update.bat` をもう一度実行する。それでも直らなければ、表示にマウスを乗せて出る文（理由とコンソールの ID）と、update.bat の窓の「auto-start registered for:」の行を見比べる。
 
 （開発用・予備）Python で動かす場合: Python 3.11 以降を入れ、`setup-lipsync-bridge.bat` を実行して、`start-lipsync-bridge.bat` で起動する。最初の1回コンソールとつながれば、以後はこちらも自動起動になる。
 
@@ -61,6 +61,12 @@ DJ が今かけている曲を、マイクの音から自動で特定するた�
 - マイクは、DJ のスピーカー（モニタースピーカー）の音がはっきり入る位置に置く。会場の話し声より音楽が大きく入るのが理想。
 - 遅れの目安: スピーカーから 1m あたり約 3ms。会場の PA（遠いスピーカー）より、DJ ブースのモニターに近いほうが安定する。
 - 可能なら、DJ ミキサーのブース出力や REC 出力を、オーディオインターフェースのライン入力に入れるほうが確実（入力の選択で切り替えられる）。
+
+## Shazam（プールに無い曲）
+- デッキの **SHAZAM** を押すと、直前10秒の音を Shazam に送る。当たれば、YouTube から MV を探して**そのデッキに**読み込み、LipSync を始める。
+  - そのデッキが放送中（出力に見えている）なら、勝手には替えない。「LOAD」を押すと読み込む。
+- プールの「**Shazam 自動**」が ON だと、プールで特定できない曲を自動で調べる（40秒以上の間隔）。結果はプレビューの下に出て、→ D1〜D4 を押したときだけ読み込む。
+- Shazam の窓口は非公式で、ネットが必要。Shazam に登録の無い曲（新しい曲や一部のアニソン）は見つからない。詳しくは `docs/shazam-study.md`。
 
 ## 実際の音での確認手順
 
@@ -105,5 +111,7 @@ python -B test_matcher.py   # 照合: ロック、ホットキュー、テンポ
 python -B test_bridge.py    # ブリッジ: WebSocket 経由で、参照の準備 → 追従 → 位置と速度
 python -B test_pool.py      # プール: 曲の特定（x1.04）、無関係な音、曲の切り替え、300曲の速さ、一覧の保存
 python -B test_bridge_pool.py  # ブリッジ: プールの登録 → 自動検出 → 選んだ曲の即時追従
+python -B test_shazam.py    # Shazam: 動画の候補の並べ方、問い合わせの間隔、デッキへの返事と LipSync の手がかり
+python -B test_decode.py    # デコード: PyAV だけで読めて、ファイルが閉じられる（Windows で消せる）
 ```
 どちらもネットワークと音声デバイスを使わない。

@@ -9,12 +9,19 @@
 // world and the content-script isolated world. The postMessage IFrame
 // API surface mirrors what the extension uses.
 const v = document.getElementById("v");
-const S = { playerState: -1, volume: 100, muted: true, id: null };
+const S = { playerState: -1, volume: 100, muted: true, id: null, apiStuck: false };
 window.__mock = S;
-v.addEventListener("playing", () => { S.playerState = 1; sendInfo(); });
-v.addEventListener("pause", () => { S.playerState = 2; sendInfo(); });
-v.addEventListener("waiting", () => { S.playerState = 3; sendInfo(); });
-v.addEventListener("canplay", () => { if (S.playerState < 0) S.playerState = 5; sendInfo(); });
+// Real YouTube (2026-12): after a seek made on the <video> element itself
+// (the DOM bridge), the embed's API reports playerState -1 and stops
+// updating it until the next loadVideoById. Mirror that, so the tests
+// catch code that trusts the API state while the bridge is connected.
+let apiSeek = false;
+const setState = st => { if (!S.apiStuck) S.playerState = st; };
+v.addEventListener("seeking", () => { if (apiSeek) { apiSeek = false; return; } S.apiStuck = true; S.playerState = -1; });
+v.addEventListener("playing", () => { setState(1); sendInfo(); });
+v.addEventListener("pause", () => { setState(2); sendInfo(); });
+v.addEventListener("waiting", () => { setState(3); sendInfo(); });
+v.addEventListener("canplay", () => { if (S.playerState < 0) setState(5); sendInfo(); });
 function sendInfo() {
   window.parent.postMessage(JSON.stringify({ event: "infoDelivery", info: {
     currentTime: v.currentTime, duration: v.duration || 0, playerState: S.playerState,
@@ -29,12 +36,12 @@ window.addEventListener("message", e => {
   if (d.event !== "command") return;
   const a = d.args || [];
   switch (d.func) {
-    case "loadVideoById": S.id = a[0]; v.currentTime = a[1] || 0; v.play().catch(() => {}); break;
-    case "seekTo": v.currentTime = a[0]; break;
+    case "loadVideoById": S.id = a[0]; S.apiStuck = false; apiSeek = true; v.currentTime = a[1] || 0; v.play().catch(() => {}); break;
+    case "seekTo": apiSeek = true; v.currentTime = a[0]; break;
     case "setPlaybackRate": v.playbackRate = a[0]; break;
     case "playVideo": v.play().catch(() => {}); break;
     case "pauseVideo": v.pause(); break;
-    case "stopVideo": v.pause(); v.currentTime = 0; S.playerState = 5; break;
+    case "stopVideo": apiSeek = true; v.pause(); v.currentTime = 0; setState(5); break;
     case "mute": S.muted = true; v.muted = true; break;
     case "unMute": S.muted = false; v.muted = false; break;
     case "setVolume": S.volume = a[0]; v.volume = a[0] / 100; break;
