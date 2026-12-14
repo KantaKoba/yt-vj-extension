@@ -343,9 +343,12 @@ input.auto{border-style:dashed}
 /* ---- UI tidy-up (2026-12-14): fewer small labels, calmer read-outs,
    frequent controls larger; regular spacing. Decorative / passive
    elements are hidden here (kept in the page for their read-outs). ---- */
-.statusStrip,.pvHead .micro,.pvFoot,.mixHead .micro:last-child,.mixFoot,.sec-label,
-.deckGhost,.deckIdx,.vlabel,.dlbl,.deckInfo,main section>.hint,.logoBlock .micro{display:none!important}
-.bgGrid,.diagLayer{opacity:.35}
+/* about half of the earlier detail (user, 2026-12-14): static labels
+   stay; what moves every second and pure ornament go */
+#stClock,#stSession,.mixFoot,.deckGhost,.vlabel,.deckInfo,main section>.hint{display:none!important}
+.statusStrip{padding:4px 22px;opacity:.8}
+.pvHead .micro,.pvFoot,.mixHead .micro,.sec-label,.deckIdx,.dlbl,.logoBlock .micro{opacity:.7}
+.bgGrid,.diagLayer{opacity:.5}
 header{gap:14px;padding:12px 22px}
 .head-btns{gap:10px}
 .btnGroup{display:inline-flex;border:1px solid var(--line-hi)}
@@ -364,7 +367,8 @@ header{gap:14px;padding:12px 22px}
 .mch input[type=range]{height:22px}
 /* system status: small and dim, one line of facts */
 .sysPanel{flex:0 0 auto;min-width:0;padding:6px 10px;border-left:2px solid var(--line);background:rgba(10,10,12,.6);gap:4px;opacity:.75}
-.sysPanel .ghostNum,.sysPanel .sysFoot,.sysPanel>div:has(#sysMeter),.sysPanel .sysHead .secIdx{display:none!important}
+.sysPanel .ghostNum,.sysPanel .sysFoot,.sysPanel .sysHead .secIdx{display:none!important}
+.sysPanel .meter{height:6px}
 .sysPanel .sysHead .micro{font-size:9px}
 .sysPanel .sysTable{display:grid;grid-template-columns:repeat(4,max-content max-content);gap:3px 12px;font-size:11px;white-space:nowrap}
 .sysPanel .sysTable dt{font-size:9px;letter-spacing:.12em;color:var(--muted);text-transform:uppercase}
