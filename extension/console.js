@@ -121,8 +121,6 @@ function makeDeck(i) {
       <span class="lsAssist" title="DJ が今の速度設定よりどれだけ速い／遅いか（BPM を揃え直す目安）"></span>
       <span class="lsOfs" title="この動画のずらし量（Z / X、Shift で細かく）">OFS +0.00s</span>
       <button data-act="lstap" title="今の映像が合っている瞬間に押すと、ずらし量をそこに合わせる">TAP OFS</button></div>
-    <div class="row shzRow"><button data-act="shazam" title="今聞こえている曲を Shazam で調べて、MV をこのデッキに読み込む（直前10秒の音を使う）">SHAZAM</button>
-      <span class="shzState"></span><select class="shzPick" hidden title="ほかの候補に替える"></select><button data-act="shzload" hidden title="放送中なので自動では替えない。押すと読み込む">LOAD</button></div>
     <div class="row">速度微調整 <input type="range" min="50" max="150" value="100" data-trim list="ticks100"><span class="trimVal">100%</span>
       <button data-act="trimreset" title="微調整を100%に戻す">リセット</button></div>
     <div class="row transport"><button data-n="-5000">-5s</button><button data-n="-1000">-1s</button><button data-n="-100">-0.1s</button>
@@ -229,13 +227,6 @@ function makeDeck(i) {
   d.lsAssistEl = el.querySelector(".lsAssist");
   d.lsOfsEl = el.querySelector(".lsOfs");
   el.querySelector('[data-act="lstap"]').onclick = () => lsTapOffset(i);
-  d.shzBtn = el.querySelector('[data-act="shazam"]');
-  d.shzStateEl = el.querySelector(".shzState");
-  d.shzPick = el.querySelector(".shzPick");
-  d.shzLoadBtn = el.querySelector('[data-act="shzload"]');
-  d.shzBtn.onclick = () => shazamAsk(i);
-  d.shzLoadBtn.onclick = () => shazamLoad(i, d.shzPick.value);
-  d.shzPick.onchange = () => { if (!d.shzLoadBtn.hidden) return; shazamLoad(i, d.shzPick.value); };
   el.querySelector("h3").onclick = () => selectDeck(i);
   el.querySelector("h3").title = "クリックで拡大／もう一度で戻す";
   el.querySelector(".title").onclick = () => selectDeck(i);
@@ -434,8 +425,6 @@ async function loadDeck(i, raw, startAt) {
   if (!id || id.length < 6) { d.statusEl.textContent = "URLを入れてね"; return; }
   d.id = id; d.url = "https://www.youtube.com/watch?v=" + id;
   d.statusEl.textContent = "読み込み中…";
-  // A video loaded some other way: the Shazam answer no longer applies.
-  if (!d._shzLoading) shazamClear(d);
   const saved = await chrome.storage.local.get("v_" + id);
   const pref = saved["v_" + id];
   // A new video starts with its own bar-head phase (0 until tapped).
@@ -615,7 +604,6 @@ function seekTo(i, t) {
 }
 function nudge(i, ms) { seekTo(i, posOf(decks[i]).pos + ms / 1000); }
 function ejectDeck(i) {
-  shazamClear(decks[i]);
   const d = decks[i];
   d.id = null;
   d.sync = { id: null, currentTime: 0, baseTime: Date.now(), rate: 1, paused: false, duration: 0, volume: d.volume, muted: d.muted, ccOn: d.ccOn, fx: d.fx, loop: null, loopStart: 0, loopEnd: 0 };
@@ -818,7 +806,7 @@ async function lsConnect() {
     else if (m.type === "detect") detectShow(m);
     else if (m.type === "bridge-info") lsBridgeShow(`接続中 v${m.version}${m.native ? "（自動起動）" : ""}`);
     else if (m.type === "shazam") shazamShow(m);
-    else if (m.type === "shazam-progress") { const d = decks[m.deck]; if (d && m.req === d.shzReq) shzSay(d, `聞き取り中… ${m.sec}秒`); }
+    else if (m.type === "shazam-progress") { if (m.req === shazamReq && shazamBusy) shzSay(`聞き取り中… ${m.sec}秒`); }
     else if (m.type === "shazam-state") { shazamAuto = !!m.on; shazamAutoBtnShow(); }
     else if (m.type === "detect-state") { detectOn = !!m.on; detectBtnShow(); if (!detectOn) detectShow({ id: null }); }
   };
@@ -1082,93 +1070,100 @@ async function loadFromDetect(i) {
   detectButtons();
 }
 // ---- Shazam (docs/shazam-study.md) ----
-// SHAZAM on a deck: the bridge sends the last 10s it heard to Shazam,
-// then searches the MV. Conflicts between decks:
-// - one microphone, one song: requests are answered one at a time, and a
-//   press within 8s of an answer gets that same answer (no new request);
-// - a deck on air (visible in the output) is never switched by itself:
-//   its candidates wait for LOAD, so nothing cuts on stage unasked;
-// - a deck that loads from Shazam takes LipSync (like the pool's → Dn);
-//   the deck that had it returns to the human rate;
-// - automatic answers (pool does not know the song) never load anything:
-//   they wait in the bar under the preview for → D1-D4.
-let shazamReq = 0, shazamAuto = true, shazamLast = null;
-function shazamAsk(i) {
-  const d = decks[i];
-  if (!lsWs) { shzSay(d, "ブリッジ未接続", true); return; }
-  d.shzReq = ++shazamReq;
-  d.shzBtn.disabled = true;
-  shzSay(d, "聞き取り中…");
-  lsSend({ type: "shazam", deck: i, req: d.shzReq });
-  clearTimeout(d.shzT);
-  d.shzT = setTimeout(() => { if (d.shzReq && d.shzBtn.disabled) { d.shzBtn.disabled = false; shzSay(d, "応答なし", true); } }, 70000);
+// SHAZAM (next to 検索) listens from the press: the bridge asks Shazam
+// (or answers from the pool) and lists MV candidates with thumbnails;
+// the VJ picks the video and the deck (→ D1-D4). Nothing loads by
+// itself. A deck that loads from Shazam takes LipSync (like the pool's
+// → Dn); the deck that had it returns to the human rate. Decks on air
+// are marked so a cut on stage is a choice.
+let shazamReq = 0, shazamBusy = false, shazamAuto = true, shazamLast = null, shazamCur = null;
+function shazamAsk() {
+  $("#shazamDrawer").classList.add("open");
+  if (!lsWs) { shzSay("ブリッジ未接続", true); return; }
+  if (shazamBusy) return;
+  shazamReq++;
+  shazamBusy = true;
+  $("#shazamBtn").classList.add("busy");
+  $("#shzAgain").disabled = true;
+  shazamCur = null;
+  $("#shzList").innerHTML = "";
+  setTxt($("#shzSong"), "");
+  shzSay("聞き取り中…（音を流し続けてね）");
+  lsSend({ type: "shazam", deck: null, req: shazamReq });
+  clearTimeout(shazamAsk._t);
+  shazamAsk._t = setTimeout(() => { if (shazamBusy) { shazamDone(); shzSay("応答なし", true); } }, 70000);
 }
-function shzSay(d, t, err) {
-  setTxt(d.shzStateEl, t);
-  d.shzStateEl.classList.toggle("warnText", !!err);
+function shazamDone() {
+  shazamBusy = false;
+  $("#shazamBtn").classList.remove("busy");
+  $("#shzAgain").disabled = false;
+}
+function shzSay(t, err) {
+  const el = $("#shzStatus");
+  setTxt(el, t);
+  el.classList.toggle("warnText", !!err);
 }
 const SHZ_ERR = { silent: "音が小さい", short: "音がまだ足りない", nomatch: "見つからない（Shazam に無い曲かも）", network: "Shazam に届かない（ネット）", noaudio: "マイクの音が届いていない（LIPSYNC入力を確認）" };
-function shazamClear(d) {
-  if (!d || !d.shzStateEl) return;
-  d.shzLast = null;
-  d.shzReq = 0;
-  d.shzBtn.disabled = false;
-  clearTimeout(d.shzT);
-  shzSay(d, "");
-  d.shzStateEl.title = "";
-  d.shzPick.hidden = true;
-  d.shzPick.innerHTML = "";
-  d.shzLoadBtn.hidden = true;
-}
-function shazamCandOpts(d, m) {
-  d.shzPick.innerHTML = "";
-  (m.candidates || []).forEach(c => {
-    const o = document.createElement("option");
-    o.value = c.id;
-    o.textContent = `${c.title}${c.channel ? " — " + c.channel : ""}`;
-    d.shzPick.appendChild(o);
-  });
-  d.shzPick.hidden = !(m.candidates || []).length;
-}
 function shazamShow(m) {
   m.at = Date.now();
   if (m.auto) { shazamBarShow(m); return; }
-  const i = m.deck, d = decks[i];
-  if (!d || m.req !== d.shzReq) return;
-  d.shzBtn.disabled = false;
-  clearTimeout(d.shzT);
-  d.shzLoadBtn.hidden = true;
-  if (!m.found) { d.shzPick.hidden = true; shzSay(d, "Shazam: " + (SHZ_ERR[m.error] || "失敗"), true); d.shzStateEl.title = m.msg || ""; return; }
-  d.shzLast = m;
-  shazamCandOpts(d, m);
-  const name = (m.source === "pool" ? "プール: " : "") + (m.artist ? `${m.title} / ${m.artist}` : m.title);
-  d.shzStateEl.title = name + (m.title_en && m.title_en !== m.title ? `（${m.title_en}）` : "");
-  if (!(m.candidates || []).length) { shzSay(d, `${name} — 動画が見つからない`, true); return; }
-  // Not loaded by itself: a deck on air (nothing cuts on stage unasked),
-  // or an answer Shazam gave only once (it can be a cover of the song).
-  if (ytvjEffOpacity(mix, i) > 0.02 || m.confirmed === false) {
-    d.shzLoadBtn.hidden = false;
-    shzSay(d, `${name}（${m.confirmed === false ? "未確認" : "放送中"}: LOAD で読み込む）`);
-    return;
-  }
-  shzSay(d, name);
-  shazamLoad(i, m.candidates[0].id);
+  if (m.req !== shazamReq) return;
+  clearTimeout(shazamAsk._t);
+  shazamDone();
+  if (!m.found) { shzSay("Shazam: " + (SHZ_ERR[m.error] || "失敗"), true); $("#shzStatus").title = m.msg || ""; return; }
+  shazamList(m);
 }
-// Load a Shazam candidate into deck i at the heard position (Shazam's
-// position is in the original recording; LipSync corrects the MV's own
-// offset), and give that deck LipSync.
+// The answer and its candidates: thumbnail, title, channel, → D1-D4.
+function shazamList(m) {
+  shazamCur = m;
+  const name = (m.source === "pool" ? "プール: " : "") + (m.artist ? `${m.title} / ${m.artist}` : m.title);
+  setTxt($("#shzSong"), name + (m.title_en && m.title_en !== m.title ? `（${m.title_en}）` : ""));
+  shzSay(m.confirmed === false ? "未確認（Shazam が1回だけ答えた。カバー版のこともある）" : (m.candidates || []).length ? "読み込むデッキを選んでね" : "動画が見つからない", m.confirmed === false);
+  const box = $("#shzList");
+  box.innerHTML = "";
+  (m.candidates || []).forEach(c => {
+    const row = document.createElement("div");
+    row.className = "shz-item";
+    row.dataset.id = c.id;
+    row.innerHTML = `<img class="thumb" loading="lazy" alt=""><div class="meta"><div class="t"></div><div class="ch micro"></div></div><div class="shzDecks"></div>`;
+    row.querySelector(".thumb").src = "https://i.ytimg.com/vi/" + encodeURIComponent(c.id) + "/mqdefault.jpg";
+    setTxt(row.querySelector(".t"), c.title);
+    row.querySelector(".t").title = c.title;
+    setTxt(row.querySelector(".ch"), (c.channel || "") + (c.duration ? ` · ${ytvjFmt(c.duration)}` : ""));
+    const btns = row.querySelector(".shzDecks");
+    decks.forEach((d, i) => {
+      const b = document.createElement("button");
+      b.textContent = `D${i + 1}`;
+      b.dataset.deck = i;
+      b.onclick = () => shazamLoad(i, c.id, m);
+      btns.appendChild(b);
+    });
+    box.appendChild(row);
+  });
+  shazamMarkDecks();
+}
+// Deck buttons: on-air decks marked, the deck holding the video marked.
+function shazamMarkDecks() {
+  document.querySelectorAll("#shzList .shz-item").forEach(row => {
+    row.querySelectorAll(".shzDecks button").forEach(b => {
+      const i = +b.dataset.deck;
+      b.classList.toggle("onair", ytvjEffOpacity(mix, i) > 0.02);
+      b.classList.toggle("live", decks[i].id === row.dataset.id);
+      b.title = ytvjEffOpacity(mix, i) > 0.02 ? "放送中のデッキ（押すと切り替わる）" : "このデッキに読み込んで LipSync を始める";
+    });
+  });
+}
+// Load a candidate into deck i at the heard position (Shazam's position
+// is in the original recording; LipSync corrects the MV's own offset).
 async function shazamLoad(i, id, m) {
   const d = decks[i];
-  m = m || d.shzLast;
   if (!d || !m || !id) return;
-  d.shzLoadBtn.hidden = true;
   const start = m.pos != null ? Math.max(0, m.pos + (m.rate || 1) * (Date.now() - m.at) / 1000 + lsCalibMs / 1000 + 0.3) : 0;
   d.urlInput.value = "https://www.youtube.com/watch?v=" + id;
-  d._shzLoading = true;
   const loading = loadDeck(i, d.urlInput.value, start);
-  d._shzLoading = false;
   if (lsTarget !== i) { if (lsTarget >= 0) lsRestoreBase(decks[lsTarget]); lsSetTarget(i); }
   await loading;
+  shazamMarkDecks();
 }
 // Automatic answers: shown under the preview, loaded only on → Dn.
 function shazamBarShow(m) {
@@ -1184,9 +1179,11 @@ function shazamBarShow(m) {
     b.textContent = `→ D${i + 1}`;
     b.title = `${m.candidates[0].title} をこのデッキに読み込んで LipSync を始める`;
     b.classList.toggle("onair", ytvjEffOpacity(mix, i) > 0.02);
-    b.onclick = () => { d.shzLast = m; shazamCandOpts(d, m); shzSay(d, `${m.title} / ${m.artist}`); shazamLoad(i, m.candidates[0].id, m); bar.hidden = true; };
+    b.onclick = () => { shazamLoad(i, m.candidates[0].id, m); bar.hidden = true; };
     box.appendChild(b);
   });
+  // the panel lists them too (when it is not busy with a press)
+  if (!shazamBusy) shazamList(m);
   clearTimeout(bar._t);
   bar._t = setTimeout(() => { bar.hidden = true; }, 180000);
 }
@@ -1197,6 +1194,9 @@ function shazamAutoBtnShow() {
   b.classList.toggle("active", shazamAuto);
 }
 $("#shazamAutoBtn").onclick = () => lsSend({ type: "shazam-auto", on: !shazamAuto });
+$("#shazamBtn").onclick = shazamAsk;
+$("#shzAgain").onclick = shazamAsk;
+$("#shzClose").onclick = () => $("#shazamDrawer").classList.remove("open");
 $("#poolBtn").onclick = () => { $("#poolDrawer").classList.toggle("open"); lsSend({ type: "pool-list" }); };
 $("#poolClose").onclick = () => $("#poolDrawer").classList.remove("open");
 $("#poolAddBtn").onclick = () => {
@@ -1287,6 +1287,7 @@ setInterval(() => {
   lsSetDot(lost ? "lost" : "on");
   lsShowState();
   if (lsDetect) detectButtons();
+  if ($("#shazamDrawer").classList.contains("open")) shazamMarkDecks();
 }, 1000);
 chrome.storage.local.get("lsCalibMs").then(s => {
   lsCalibMs = s.lsCalibMs || 0;

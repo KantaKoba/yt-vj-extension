@@ -44,6 +44,7 @@
   <div class="head-btns">
     <button id="openOutputBtn">出力ウィンドウを開く</button>
     <button id="searchBtn" title="YouTube を別ウィンドウ（音なし）で開いて探す。動画のボタン D1〜D4 か、デッキへのドラッグで読み込む（キー /）">検索</button>
+    <button id="shazamBtn" title="今かかっている曲を調べて、MV の候補を出す（押してから音を聞く。プールの曲はすぐ答える）">SHAZAM</button>
     <button id="previewBtn" class="active">プレビュー ON</button>
     <button id="reloadOutBtn" class="hold" title="長押しで出力側の映像を読み込み直す">出力リロード</button>
     <button id="keyHelpBtn">キー一覧</button>
@@ -138,6 +139,12 @@
     <div id="decks"></div>
     <p class="hint">OBSには「出力ウィンドウ」を映してね（全画面ボタンで全画面にするとキャプチャしやすい）。音はこのコンソールのモニタープレイヤーから出るよ。音はデッキ選択と独立で、音量とミュートボタンで決まるよ。</p>
   </section>
+  <aside id="shazamDrawer" class="drawer">
+    <div class="hist-head"><span>SHAZAM（曲を調べて MV を選ぶ）</span><button id="shzAgain" title="もう一度聞く">もう一度</button><button id="shzClose">×</button></div>
+    <div id="shzSong"></div>
+    <div id="shzStatus" class="micro"></div>
+    <div id="shzList"></div>
+  </aside>
   <aside id="poolDrawer" class="drawer">
     <div class="hist-head"><span>プール（曲の特定用）</span><span id="poolCount" class="micro"></span><button id="poolClose">×</button></div>
     <p id="poolOffline" class="hint">LipSync ブリッジ（start-lipsync-bridge.bat）を起動すると使えます。</p>
