@@ -345,7 +345,6 @@ input.auto{border-style:dashed}
    elements are hidden here (kept in the page for their read-outs). ---- */
 /* about half of the earlier detail (user, 2026-12-14): static labels
    stay; what moves every second and pure ornament go */
-.mixFoot,.deckGhost,.vlabel,.deckInfo,main section>.hint{display:none!important}
 .statusStrip{padding:4px 22px;opacity:.8}
 .pvHead .micro,.pvFoot,.mixHead .micro,.sec-label,.deckIdx,.dlbl,.logoBlock .micro{opacity:.7}
 .bgGrid,.diagLayer{opacity:.85}
@@ -364,10 +363,9 @@ header{position:relative}
 .headCode .micro{font-size:8px}
 /* a fourth colour, for ornament and secondary labels only (lime stays
    the one colour of things to press). Signal orange, as in the
-   references "OFF-GRID" and "The Grid Is Lying"; .acc2-blue tries
-   the electric blue of "Plan/Do/Check" instead. */
+   references "OFF-GRID" and "The Grid Is Lying" (chosen 2026-12-14
+   over an electric blue). */
 :root{--accent2:#ff6a1f;--accent2-rgb:255,106,31}
-body.acc2-blue{--accent2:#3d6bff;--accent2-rgb:61,107,255}
 .secIdx,.deckIdx{color:rgba(var(--accent2-rgb),.75)}
 .statusStrip b,.sec-label b,.sysHead b,.mixHead b{color:var(--accent2)}
 .diagLayer .radar{stroke:rgba(var(--accent2-rgb),.28)}
@@ -394,7 +392,7 @@ header{gap:14px;padding:12px 22px}
 .mch input[type=range]{height:22px}
 /* system status: small and dim, one line of facts */
 .sysPanel{flex:0 0 auto;min-width:0;padding:6px 10px;border-left:2px solid var(--line);background:rgba(10,10,12,.6);gap:4px;opacity:.75}
-.sysPanel .ghostNum,.sysPanel .sysFoot,.sysPanel .sysHead .secIdx{display:none!important}
+.sysPanel .sysHead .secIdx{display:none!important}
 .sysPanel .meter{height:6px}
 .sysPanel .sysHead .micro{font-size:9px}
 .sysPanel .sysTable{display:grid;grid-template-columns:repeat(4,max-content max-content);gap:3px 12px;font-size:11px;white-space:nowrap}

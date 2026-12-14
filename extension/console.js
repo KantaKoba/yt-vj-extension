@@ -98,18 +98,10 @@ function makeDeck(i) {
   const el = document.createElement("div");
   el.className = "deck"; el.style.setProperty("--c", COLORS[i]);
   el.innerHTML = `
-    <div class="deckGhost" aria-hidden="true">${pad2(i + 1)}</div>
     <div class="deckIdx" aria-hidden="true">/${pad2(i + 1)} — CH.${"ABCD"[i]}</div>
-    <div class="vlabel" aria-hidden="true">DECK-${pad2(i + 1)} // LAYER ${i + 1} OF 4</div>
     <h3><span class="dnum">${pad2(i + 1)}</span><span class="dlbl"><span class="micro">DECK</span><span class="micro">CH.${pad2(i + 1)} · ${"ABCD"[i]}</span></span> <span class="onair">ON AIR</span> <span class="kbdMark" title="キー操作（Space・←→など）の対象">KEY</span> <span class="outDot ng" title="出力状態"></span></h3>
     <div class="monWrap brkWrap"><div class="monitor"><iframe allow="autoplay; encrypted-media" referrerpolicy="strict-origin-when-cross-origin" style="display:none"></iframe><canvas class="monFreeze" style="display:none"></canvas><div class="monshield"></div></div>
       <span class="brk tl"></span><span class="brk tr"></span><span class="brk bl"></span><span class="brk br"></span></div>
-    <div class="deckInfo">
-      <span class="lvl"><span class="micro">LAYER</span><span class="meter">${"<i></i>".repeat(10)}</span><span class="micro" data-v="lvl">0%</span></span>
-      <span class="micro" data-v="blend">NORMAL</span>
-      <span class="micro" data-v="out">OUT —</span>
-      <span class="micro" data-v="ratio">—</span>
-    </div>
     <div class="title">未ロード</div>
     <div class="row"><input type="text" placeholder="YouTube URL / ID"><button class="loadbtn">LOAD</button><button data-act="eject" class="hold" title="長押しでデッキから映像を取り出す">⏏ 取出</button></div>
     <div class="row">BPM <input type="number" step="0.1" value="140">
@@ -1814,7 +1806,6 @@ function infoTick() {
   setTxt($("#stLayers"), "LAYERS " + (vis.join("+") || "—"));
   setTxt($("#pvLayers"), vis.join("+") || "—");
   setTxt($("#pvFps"), String(previewOn ? pvFps : 0));
-  setTxt($("#sysGhost"), djBpm ? String(Math.round(djBpm)) : "—");
   setDd($("#sysBpm"), djBpm ? Number(djBpm).toFixed(1) : "—");
   setTxt($("#djBpm"), djBpm ? Number(djBpm).toFixed(1) : "—");
   const outOn = decks.some(d => d._outAt && now - d._outAt < 2000);
@@ -1827,21 +1818,11 @@ function infoTick() {
   setDd($("#sysKey"), "DECK " + pad2(activeDeck + 1));
   setDd($("#sysBo"), blackout ? "ON" : "OFF", blackout);
   setMeter($("#sysMeter"), Math.round(eff.reduce((a, b) => a + b, 0) / Math.max(1, decks.length) * 40), false);
-  decks.forEach((d, i) => {
-    const r = d.el.querySelector(".deckInfo");
-    if (!r) return;
-    setTxt(r.querySelector('[data-v="lvl"]'), (mix.bypass[i] ? "BYP " : "") + Math.round(eff[i] * 100) + "%");
-    setMeter(r.querySelector(".meter"), Math.round(eff[i] * 10), eff[i] > 0.02);
-    setTxt(r.querySelector('[data-v="blend"]'), BLEND_EN[d.fx.blend] || String(d.fx.blend).toUpperCase());
-    const ok = d._outAt && now - d._outAt < 2000 && d.outState === 1;
-    setTxt(r.querySelector('[data-v="out"]'), d.sync.id ? (ok ? "OUT ● SYNC" : "OUT ○ IDLE") : "OUT —");
-    setTxt(r.querySelector('[data-v="ratio"]'), d.sync.id ? `${d.sourceBpm} → ${djBpm ?? "—"}` : "—");
-  });
 }
 {
   const v = chrome.runtime.getManifest().version;
   setDd($("#sysVer"), "v" + v);
-  setTxt($("#sysCode"), "YTVJ-" + v.replace(/\./g, "").padStart(4, "0"));
+  setTxt($("#headCode"), "YTVJ-" + v.replace(/\./g, "").padStart(4, "0"));
 }
 setInterval(infoTick, 500);
 fitPreviewRes();

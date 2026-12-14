@@ -526,7 +526,9 @@ await setLayers([1, 0.6, 0, 0]);
 await sleep(700);
 const ro = await page.evaluate(() => ({
   key: document.querySelector("#sysKey")?.textContent, layers: document.querySelector("#stLayers")?.textContent,
-  lvl: decks[1].el.querySelector('.deckInfo [data-v="lvl"]')?.textContent, bpm: document.querySelector("#sysBpm")?.textContent,
+  // (2026-12-14: the deck info row was removed in the UI tidy-up; the
+  // layer level is read from the mixer's value field instead)
+  lvl: (document.querySelector('[data-mchval="1"]')?.value ?? "") + "%", bpm: document.querySelector("#sysBpm")?.textContent,
   ver: document.querySelector("#sysVer")?.textContent, out: document.querySelector("#sysOut")?.textContent
 }));
 check("read-outs follow the mixer and state", ro.key === "DECK 02" && ro.lvl === "60%" && ro.bpm === (await page.evaluate(() => typeof djBpm !== "undefined" ? (djBpm ? Number(djBpm).toFixed(1) : "—") : Number(targetBpm).toFixed(1))) && ro.ver === "v" + manifest.version && ro.out === "ONLINE", JSON.stringify(ro));
@@ -548,8 +550,8 @@ check("decoration stays off the pictures", await page.evaluate(() => {
 // one 500ms tick first so the mixer reset above has been written.)
 await sleep(800);
 const roWrites = await page.evaluate(async () => {
-  const roots = [document.querySelector(".sysPanel"), document.querySelector(".statusStrip"), ...decks.map(d => d.el.querySelector(".deckInfo"))].filter(Boolean);
-  if (roots.length < 3) return null;
+  const roots = [document.querySelector(".sysPanel"), document.querySelector(".statusStrip")].filter(Boolean);
+  if (roots.length < 2) return null;
   const moving = new Set(["stClock", "stSession", "pvFps", "sysPv"]);
   let other = 0;
   const mo = new MutationObserver(ms => ms.forEach(m => { const t = m.target.nodeType === 3 ? m.target.parentElement : m.target; if (!moving.has(t.id)) { other++; (window.__roW = window.__roW || []).push((t.id || t.className || t.tagName) + ":" + (m.attributeName || m.type) + ":" + (t.dataset && t.dataset.v || "")); } }));
