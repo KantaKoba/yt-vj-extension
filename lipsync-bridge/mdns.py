@@ -9,7 +9,9 @@ phone can reach it at, so the URL stays the same everywhere.
 
 Only that one name is answered (A records; AAAA questions get "no IPv6
 address" so the phone does not wait for one). Nothing else is announced.
-Runs only while the phone link is on.
+Runs only while the phone link is on. What reaches it is counted and
+shown in the console (where a failing link breaks: the PC's firewall, the
+Wi-Fi, or the phone).
 """
 import asyncio
 import socket
@@ -101,14 +103,19 @@ class Responder(asyncio.DatagramProtocol):
     """Answers questions for `name`. addresses() gives the LAN addresses
     whose networks are joined (checked again every few seconds: the PC
     may move to another Wi-Fi while the bridge runs)."""
-    def __init__(self, name, addresses, port=PORT, group=GROUP):
+    def __init__(self, name, addresses, port=PORT, group=GROUP, on_answer=None):
         self.name = name.lower()
         self.addresses = addresses
         self.port, self.group = port, group
         self.transport = None
         self.joined = set()
         self.error = None
+        # for finding out where it breaks: `seen` counts every multicast DNS
+        # packet that reaches the bridge (other devices send them all the
+        # time), `answered` the questions for our name
+        self.seen = 0
         self.answered = 0
+        self.on_answer = on_answer
         self._task = None
 
     async def start(self):
@@ -165,6 +172,7 @@ class Responder(asyncio.DatagramProtocol):
             self.transport = None
 
     def datagram_received(self, data, addr):
+        self.seen += 1
         q = parse_query(data)
         if not q:
             return
@@ -183,5 +191,7 @@ class Responder(asyncio.DatagramProtocol):
                     self._sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(ip))
                     self.transport.sendto(response(self.name, qtype, ip), (self.group, self.port))
                 self.answered += 1
-            except OSError:
-                pass
+                if self.on_answer:
+                    self.on_answer(addr[0], ip)
+            except OSError as e:
+                self.error = f"{type(e).__name__}: {e}"

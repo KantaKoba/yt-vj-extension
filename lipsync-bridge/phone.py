@@ -79,8 +79,10 @@ def track_key(link):
     return m.group(2) if m and m.group(1).lower() == "track" else None
 
 
-def lan_addresses():
-    """This PC's private IPv4 addresses (for the URL shown to the VJ)."""
+def lan_addresses(private_only=True):
+    """This PC's private IPv4 addresses (for the URL shown to the VJ);
+    with private_only=False every address but loopback (the fixed name
+    listens on all of them: a venue may use other ranges)."""
     out = []
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -94,6 +96,8 @@ def lan_addresses():
             out.append(a[4][0])
     except OSError:
         pass
+    if not private_only:
+        return [a for a in dict.fromkeys(out) if not a.startswith("127.")]
     priv = [a for a in dict.fromkeys(out) if re.match(r"^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)", a)]
     return priv
 
