@@ -1259,7 +1259,12 @@ function phoneShow(m) {
   b.textContent = phoneOn ? "スマホ連携 ON" : "スマホ連携 OFF";
   b.classList.toggle("active", phoneOn);
   const u = $("#phoneUrl");
-  u.textContent = phoneOn ? ((m.urls || []).join("\n") || `この PC の IP アドレス:${m.port}/phone?k=${m.key}`) : "";
+  // bridge 0.6.4+: urls[0] uses the fixed name (same on any network);
+  // the IP addresses are kept for a phone that cannot look the name up
+  const urls = m.urls || [];
+  u.textContent = !phoneOn ? "" : m.name && urls.length
+    ? `マクロに入れる URL（回線が変わっても同じ）:\n${urls[0]}` + (urls.length > 1 ? `\n名前で届かないとき（IP。回線で変わる）:\n${urls.slice(1).join("\n")}` : "")
+    : (urls.join("\n") || `この PC の IP アドレス:${m.port}/phone?k=${m.key}`);
   u.hidden = !phoneOn;
   setTxt($("#phoneErr"), m.error ? "受け付けられない: " + m.error : "");
 }
