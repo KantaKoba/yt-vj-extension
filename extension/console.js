@@ -1265,6 +1265,9 @@ function phoneShow(m) {
   u.textContent = !phoneOn ? "" : m.name && urls.length
     ? `マクロに入れる URL（回線が変わっても同じ）:\n${urls[0]}` + (urls.length > 1 ? `\n名前で届かないとき（IP。回線で変わる）:\n${urls.slice(1).join("\n")}` : "")
     : (urls.join("\n") || `この PC の IP アドレス:${m.port}/phone?k=${m.key}`);
+  // where a failing link breaks (docs/phone-link.md, 届かないとき)
+  if (phoneOn && m.name) u.textContent += `\n名前の問い合わせ: LAN から届いた ${m.name_seen || 0}・答えた ${m.name_answered || 0}`;
+  if (phoneOn && m.name_error) u.textContent += `\n名前で答えられない: ${m.name_error}`;
   u.hidden = !phoneOn;
   setTxt($("#phoneErr"), m.error ? "受け付けられない: " + m.error : "");
 }

@@ -1004,7 +1004,7 @@ await tclick("#poolClose");
     ok1 = asked && info.btn === "スマホ連携 ON" && info.shown && info.url.includes("192.168.1.20:28780/phone?k=abc123");
     await page.evaluate(() => shazamOpen(false));
     // bridge 0.6.4: the fixed name comes first and is labelled for the macro
-    bridgeSend({ type: "phone-info", on: true, name: "ytvj-abc123.local", key: "abc123", port: 28780,
+    bridgeSend({ type: "phone-info", on: true, name: "ytvj-abc123.local", key: "abc123", port: 28780, name_seen: 42, name_answered: 0,
       urls: ["http://ytvj-abc123.local:28780/phone?k=abc123", "http://192.168.1.20:28780/phone?k=abc123"] });
     await sleep(150);
     named = await page.evaluate(() => document.querySelector("#phoneUrl").textContent);
@@ -1019,6 +1019,7 @@ await tclick("#poolClose");
   check("phone link: the switch asks the bridge and shows the URL for the phone", ok1, JSON.stringify(info));
   check("phone link: the fixed-name URL is shown first, for the macro, with the IP below", named.indexOf("回線が変わっても同じ") >= 0
     && named.indexOf("ytvj-abc123.local:28780/phone?k=abc123") < named.indexOf("192.168.1.20"), named);
+  check("phone link: how many name questions reached the bridge and were answered is shown", /届いた 42.*答えた 0/.test(named), named);
   check("phone link: a song from the phone opens the panel (スマホ)", ok2);
   check("phone link: no answer from the bridge is said (update needed)", noReply.includes("返事がない") && noReply.includes("0.6.0"), noReply);
 }

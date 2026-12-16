@@ -13,7 +13,8 @@ the YouTube search are faked).
 4. the fixed name (mdns.py): a question for ytvj-<key>.local, asked the
    way a phone's resolver asks (plain DNS to the multicast DNS port, here
    a loopback port), is answered with this PC's address; an IPv6
-   question gets "none"; other names get nothing
+   question gets "none"; other names get nothing; packets reaching it
+   and answers are counted (shown in the console to find where it breaks)
 Run: python -B test_phone.py
 """
 import asyncio
@@ -174,7 +175,8 @@ def ask(port, name, qtype):
 
 async def mdns_checks():
     port = free_udp_port()
-    r = mdns.Responder("ytvj-abc123.local", lambda: ["127.0.0.1"], port=port)
+    told = []
+    r = mdns.Responder("ytvj-abc123.local", lambda: ["127.0.0.1"], port=port, on_answer=lambda asker, ip: told.append(ip))
     check("the name answerer starts", await r.start(), r.error or "")
     a = await asyncio.to_thread(ask, port, "YTVJ-ABC123.local", mdns.T_A)
     ok = a is not None and struct.unpack("!H", a[:2])[0] == 0x1234 and a[2] & 0x80 and struct.unpack("!H", a[6:8])[0] == 1 \
@@ -185,6 +187,8 @@ async def mdns_checks():
           six is not None and struct.pack("!H", mdns.T_NSEC) in six and six.endswith(b"\x00\x01\x40"), six.hex() if six else "no answer")
     other = await asyncio.to_thread(ask, port, "printer.local", mdns.T_A)
     check("other names are not answered", other is None)
+    check("what reached it is counted (3 questions or more, 2 answered, the bridge told)", r.seen >= 3 and r.answered == 2 and told == ["127.0.0.1"] * 2,
+          f"seen {r.seen} answered {r.answered} told {told}")
     check("garbage is ignored", mdns.parse_query(b"\xff" * 5) is None and mdns.parse_query(b"\0\0\0\0\0\1\0\0\0\0\0\0\xc0\x0c") is None)
     r.stop()
 
