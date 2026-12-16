@@ -8,13 +8,19 @@ the YouTube search are faked).
    the same song twice within 30s counts once
 3. through the bridge: turning it on answers phone-info with the key;
    a song sent by the phone reaches the console as a Shazam answer
-   (source "phone") with video candidates
+   (source "phone") with video candidates; the fixed name
+   ytvj-<key>.local comes first in the URLs
+4. the fixed name (mdns.py): a question for ytvj-<key>.local, asked the
+   way a phone's resolver asks (plain DNS to the multicast DNS port, here
+   a loopback port), is answered with this PC's address; an IPv6
+   question gets "none"; other names get nothing
 Run: python -B test_phone.py
 """
 import asyncio
 import json
 import os
 import socket
+import struct
 import sys
 import tempfile
 import urllib.parse
@@ -26,6 +32,7 @@ os.makedirs(TMP, exist_ok=True)
 os.environ["YTVJ_LIPSYNC_CACHE"] = tempfile.mkdtemp(prefix="lipsync-phone-", dir=TMP)
 
 import bridge as B  # noqa: E402
+import mdns  # noqa: E402
 import phone  # noqa: E402
 import shazam  # noqa: E402
 
@@ -36,6 +43,10 @@ def check(name, ok, extra=""):
     global failed
     print(("PASS  " if ok else "FAIL  ") + name + (f"  ({extra})" if extra else ""))
     failed += 0 if ok else 1
+
+
+def free_udp_port():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close(); return p
 
 
 def free_port():
@@ -103,6 +114,7 @@ async def bridge_checks():
     br.shazam = shazam.ShazamService(recognize=None, english=None, motion_fn=None, search=lambda q: [
         {"id": "phonemv0001", "title": "YOASOBI「アイドル」Official Music Video", "channel": "YOASOBI", "duration": 226}])
     br.phone_host, br.phone_port = "127.0.0.1", free_port()
+    br.mdns_port = free_udp_port()
     br.load_ref = lambda vid: asyncio.sleep(0)     # no reference fetching here
     port = free_port()
     server = await websockets.serve(br.handle, "127.0.0.1", port)
@@ -116,6 +128,8 @@ async def bridge_checks():
                     info = m
                     break
             check("turning it on: phone-info with the key", info and info["key"] == br.phone_key and len(br.phone_key) == 6, json.dumps(info))
+            check("the fixed name comes first (the URL stays the same on any network)",
+                  info and info.get("name") == f"ytvj-{br.phone_key}.local" and info["urls"][0].startswith(f"http://ytvj-{br.phone_key}.local:"), json.dumps(info))
             st, body = await asyncio.to_thread(get, f"http://127.0.0.1:{br.phone.port}/phone/send?k={br.phone_key}&" + urllib.parse.urlencode({"title": "アイドル", "text": "YOASOBI"}))
             for _ in range(30):
                 m = json.loads(await asyncio.wait_for(ws.recv(), 5))
@@ -132,12 +146,48 @@ async def bridge_checks():
                 socket.create_connection(("127.0.0.1", br.phone.port), timeout=1).close()
             except OSError:
                 closed = True
-            check("turning it off stops listening", closed)
+            check("turning it off stops listening (and answering the name)", closed and br.mdns is None)
     finally:
         server.close()
         if br.phone:
             await br.phone.stop()
 
 asyncio.run(bridge_checks())
+
+# 4. the fixed name
+def dns_query(name, qtype, qid=0x1234):
+    q = b"".join(bytes([len(p)]) + p.encode() for p in name.split(".")) + b"\0"
+    return struct.pack("!HHHHHH", qid, 0, 1, 0, 0, 0) + q + struct.pack("!HH", qtype, 1)
+
+
+def ask(port, name, qtype):
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.settimeout(1.0)
+    try:
+        s.sendto(dns_query(name, qtype), ("127.0.0.1", port))
+        return s.recv(512)
+    except socket.timeout:
+        return None
+    finally:
+        s.close()
+
+
+async def mdns_checks():
+    port = free_udp_port()
+    r = mdns.Responder("ytvj-abc123.local", lambda: ["127.0.0.1"], port=port)
+    check("the name answerer starts", await r.start(), r.error or "")
+    a = await asyncio.to_thread(ask, port, "YTVJ-ABC123.local", mdns.T_A)
+    ok = a is not None and struct.unpack("!H", a[:2])[0] == 0x1234 and a[2] & 0x80 and struct.unpack("!H", a[6:8])[0] == 1 \
+        and a[-4:] == socket.inet_aton("127.0.0.1")
+    check("a question for ytvj-<key>.local gets this PC's address (any letter case)", ok, a.hex() if a else "no answer")
+    six = await asyncio.to_thread(ask, port, "ytvj-abc123.local", mdns.T_AAAA)
+    check("an IPv6 question gets 'none' (NSEC), so the phone does not wait",
+          six is not None and struct.pack("!H", mdns.T_NSEC) in six and six.endswith(b"\x00\x01\x40"), six.hex() if six else "no answer")
+    other = await asyncio.to_thread(ask, port, "printer.local", mdns.T_A)
+    check("other names are not answered", other is None)
+    check("garbage is ignored", mdns.parse_query(b"\xff" * 5) is None and mdns.parse_query(b"\0\0\0\0\0\1\0\0\0\0\0\0\xc0\x0c") is None)
+    r.stop()
+
+asyncio.run(mdns_checks())
 print("PASS" if not failed else f"{failed} FAILED")
 sys.exit(1 if failed else 0)

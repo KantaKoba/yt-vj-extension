@@ -989,7 +989,7 @@ await tclick("#poolClose");
 // the phone; a song from the phone opens the SHAZAM panel ("スマホ").
 {
   const has = await page.evaluate(() => !!document.querySelector("#phoneBtn"));
-  let ok1 = false, ok2 = false, info = null, noReply = "";
+  let ok1 = false, ok2 = false, info = null, noReply = "", named = "";
   if (has) {
     bridgeIn.length = 0;
     await page.evaluate(() => document.querySelector("#phoneBtn").click());
@@ -1003,6 +1003,11 @@ await tclick("#poolClose");
     info = await page.evaluate(() => ({ btn: document.querySelector("#phoneBtn").textContent, url: document.querySelector("#phoneUrl").textContent, shown: !document.querySelector("#phoneUrl").hidden }));
     ok1 = asked && info.btn === "スマホ連携 ON" && info.shown && info.url.includes("192.168.1.20:28780/phone?k=abc123");
     await page.evaluate(() => shazamOpen(false));
+    // bridge 0.6.4: the fixed name comes first and is labelled for the macro
+    bridgeSend({ type: "phone-info", on: true, name: "ytvj-abc123.local", key: "abc123", port: 28780,
+      urls: ["http://ytvj-abc123.local:28780/phone?k=abc123", "http://192.168.1.20:28780/phone?k=abc123"] });
+    await sleep(150);
+    named = await page.evaluate(() => document.querySelector("#phoneUrl").textContent);
     bridgeSend({ type: "shazam", deck: null, req: "phone", source: "phone", found: true, confirmed: true, title: "Phone Song", artist: "P", pos: null, rate: 1,
       candidates: [{ id: "phonecand01", title: "P「Phone Song」MV", channel: "P" }] });
     await sleep(200);
@@ -1012,6 +1017,8 @@ await tclick("#poolClose");
     await page.evaluate(() => shazamOpen(false));
   }
   check("phone link: the switch asks the bridge and shows the URL for the phone", ok1, JSON.stringify(info));
+  check("phone link: the fixed-name URL is shown first, for the macro, with the IP below", named.indexOf("回線が変わっても同じ") >= 0
+    && named.indexOf("ytvj-abc123.local:28780/phone?k=abc123") < named.indexOf("192.168.1.20"), named);
   check("phone link: a song from the phone opens the panel (スマホ)", ok2);
   check("phone link: no answer from the bridge is said (update needed)", noReply.includes("返事がない") && noReply.includes("0.6.0"), noReply);
 }

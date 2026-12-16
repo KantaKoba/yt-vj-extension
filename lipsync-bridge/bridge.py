@@ -63,7 +63,9 @@ WebSocket ws://127.0.0.1:8765 (JSON, field `type`)
     shazam-state {on}
   phone link (docs/phone-link.md)
     console -> bridge: phone {on}
-    bridge -> console: phone-info {on, urls, key, port, error}
+    bridge -> console: phone-info {on, urls, name, key, port, error}
+      name: ytvj-<key>.local, answered by multicast DNS (mdns.py), so
+      the URL does not change with the network; urls[0] uses it
     songs from the phone arrive as  shazam {source: "phone", req: "phone", ...}
 """
 import argparse
@@ -79,13 +81,14 @@ import numpy as np
 from features import extract, last_frame_lag, resample, SR, FPS
 from matcher import Matcher
 from pool import Identifier, Pool
+import mdns
 import native
 import phone
 import shazam
 import tempo
 import tools
 
-BRIDGE_VERSION = "0.6.3"
+BRIDGE_VERSION = "0.6.4"
 
 SPAN_S = 14.0         # audio kept for feature extraction
 LIVE_S = 12.0         # features handed to the matcher
@@ -197,6 +200,7 @@ class Bridge:
             tools.save_settings(phone_key=self.phone_key)
         self.phone_on = bool(st.get("phone_on"))
         self.phone = None
+        self.mdns = None
 
     # ---------- audio ----------
     def push_samples(self, block, t=None):
@@ -519,8 +523,10 @@ class Bridge:
 
     # ---------- phone link ----------
     def _phone_info(self):
-        urls = [f"http://{ip}:{self.phone.port if self.phone else phone.PORT}/phone?k={self.phone_key}" for ip in phone.lan_addresses()]
-        return {"type": "phone-info", "on": bool(self.phone and self.phone.server), "urls": urls, "key": self.phone_key,
+        port = self.phone.port if self.phone else phone.PORT
+        name = mdns.host_name(self.phone_key) if self.mdns else None
+        urls = [f"http://{h}:{port}/phone?k={self.phone_key}" for h in ([name] if name else []) + phone.lan_addresses()]
+        return {"type": "phone-info", "on": bool(self.phone and self.phone.server), "urls": urls, "name": name, "key": self.phone_key,
                 "port": self.phone.port if self.phone else phone.PORT, "error": self.phone.error if self.phone else None}
 
     async def set_phone(self, on):
@@ -531,8 +537,19 @@ class Bridge:
                                          port=getattr(self, "phone_port", phone.PORT))
             if not await self.phone.start():
                 print(f"[lipsync] phone link: could not listen ({self.phone.error})")
+            elif not self.mdns:
+                # the fixed name (the IP address changes with the network)
+                r = mdns.Responder(mdns.host_name(self.phone_key), phone.lan_addresses, port=getattr(self, "mdns_port", mdns.PORT))
+                if await r.start():
+                    self.mdns = r
+                    print(f"[lipsync] phone link: {r.name}")
+                else:
+                    print(f"[lipsync] phone link: no fixed name ({r.error})")
         elif not self.phone_on and self.phone:
             await self.phone.stop()
+            if self.mdns:
+                self.mdns.stop()
+                self.mdns = None
         await self.broadcast(self._phone_info())
 
     async def phone_song(self, title, artist, link, raw):
