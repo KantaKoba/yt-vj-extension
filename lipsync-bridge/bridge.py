@@ -68,6 +68,10 @@ WebSocket ws://127.0.0.1:8765 (JSON, field `type`)
       the URL does not change with the network; urls[0] uses it
       name_seen / name_answered: multicast DNS packets that reached the
       bridge / questions for the name it answered; name_error
+      fw: Windows Firewall on a public network (firewall.py), or null:
+        {public, networks, allowed}; fw_msg: what the last change said
+    console -> bridge: phone-firewall {allow}  let the phone link in on
+      public networks (Windows asks for the administrator) / take it back
     songs from the phone arrive as  shazam {source: "phone", req: "phone", ...}
 """
 import argparse
@@ -83,6 +87,7 @@ import numpy as np
 from features import extract, last_frame_lag, resample, SR, FPS
 from matcher import Matcher
 from pool import Identifier, Pool
+import firewall
 import mdns
 import native
 import phone
@@ -204,6 +209,9 @@ class Bridge:
         self.phone = None
         self.mdns = None
         self.mdns_error = None
+        self.fw = None
+        self.fw_msg = None
+        self.firewall = firewall
 
     # ---------- audio ----------
     def push_samples(self, block, t=None):
@@ -531,6 +539,7 @@ class Bridge:
         urls = [f"http://{h}:{port}/phone?k={self.phone_key}" for h in ([name] if name else []) + phone.lan_addresses()]
         r = self.mdns
         return {"type": "phone-info", "on": bool(self.phone and self.phone.server), "urls": urls, "name": name, "key": self.phone_key,
+                "fw": self.fw, "fw_msg": self.fw_msg,
                 "name_seen": r.seen if r else 0, "name_answered": r.answered if r else 0, "name_error": r.error if r else self.mdns_error,
                 "port": self.phone.port if self.phone else phone.PORT, "error": self.phone.error if self.phone else None}
 
@@ -559,6 +568,18 @@ class Bridge:
                 self.mdns.stop()
                 self.mdns = None
         await self.broadcast(self._phone_info())
+        if self.phone_on:
+            await self.check_firewall()
+
+    async def check_firewall(self):
+        self.fw = await asyncio.to_thread(self.firewall.status)
+        await self.broadcast(self._phone_info())
+
+    async def set_firewall(self, allow):
+        ok, msg = await asyncio.to_thread(self.firewall.allow if allow else self.firewall.remove)
+        print(f"[lipsync] phone link: firewall {'allow' if allow else 'remove'}: {msg}")
+        self.fw_msg = ("パブリックの回線でも受け付けるようにした" if allow else "パブリックでの許可を外した") if ok else f"変更できなかった: {msg}"
+        await self.check_firewall()
 
     def _name_answered(self, asker, ip):
         print(f"[lipsync] phone link: told {asker} that {self.mdns.name} is {ip}")
@@ -566,12 +587,15 @@ class Bridge:
 
     async def _name_watch(self, r):
         """Refresh the counts in the console while the name is answered."""
-        last = -1
+        last, n = -1, 0
         while self.mdns is r:
             if r.seen != last:
                 last = r.seen
                 await self.broadcast(self._phone_info())
             await asyncio.sleep(10)
+            n += 1
+            if n % 6 == 0:            # the PC may have moved to another network
+                await self.check_firewall()
 
     async def phone_song(self, title, artist, link, raw):
         """A song from the phone's Shazam: find its videos like a Shazam
@@ -747,6 +771,8 @@ class Bridge:
                     await self.broadcast({"type": "shazam-state", "on": self.shazam_auto})
                 elif t == "phone":
                     asyncio.create_task(self.set_phone(m.get("on")))
+                elif t == "phone-firewall":
+                    asyncio.create_task(self.set_firewall(bool(m.get("allow"))))
                 elif t == "hello" and m.get("ext"):
                     asyncio.create_task(self.hello(ws, m["ext"]))
         finally:

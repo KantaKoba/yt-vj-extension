@@ -990,6 +990,7 @@ await tclick("#poolClose");
 {
   const has = await page.evaluate(() => !!document.querySelector("#phoneBtn"));
   let ok1 = false, ok2 = false, info = null, noReply = "", named = "";
+  const fwSeen = {};
   if (has) {
     bridgeIn.length = 0;
     await page.evaluate(() => document.querySelector("#phoneBtn").click());
@@ -1008,6 +1009,23 @@ await tclick("#poolClose");
       urls: ["http://ytvj-abc123.local:28780/phone?k=abc123", "http://192.168.1.20:28780/phone?k=abc123"] });
     await sleep(150);
     named = await page.evaluate(() => document.querySelector("#phoneUrl").textContent);
+    // bridge 0.6.5: a public network (Windows Firewall): one button lets
+    // the phone link in there, and takes it back
+    const fwInfo = { type: "phone-info", on: true, name: "ytvj-abc123.local", key: "abc123", port: 28780, urls: ["http://ytvj-abc123.local:28780/phone?k=abc123"] };
+    bridgeSend({ ...fwInfo, fw: { public: true, allowed: false, networks: ["eduroam (Public)"] } });
+    await sleep(150);
+    bridgeIn.length = 0;
+    fwSeen.before = await page.evaluate(() => ({ shown: !document.querySelector("#phoneFwBtn").hidden, text: document.querySelector("#phoneFw").textContent }));
+    await page.evaluate(() => document.querySelector("#phoneFwBtn").click());
+    await sleep(150);
+    fwSeen.asked = bridgeIn.some(m => m.type === "phone-firewall" && m.allow === true);
+    bridgeSend({ ...fwInfo, fw: { public: true, allowed: true, networks: ["eduroam (Public)"] }, fw_msg: "パブリックの回線でも受け付けるようにした" });
+    await sleep(150);
+    bridgeIn.length = 0;
+    fwSeen.after = await page.evaluate(() => document.querySelector("#phoneFwBtn").textContent);
+    await page.evaluate(() => document.querySelector("#phoneFwBtn").click());
+    await sleep(150);
+    fwSeen.back = bridgeIn.some(m => m.type === "phone-firewall" && m.allow === false);
     bridgeSend({ type: "shazam", deck: null, req: "phone", source: "phone", found: true, confirmed: true, title: "Phone Song", artist: "P", pos: null, rate: 1,
       candidates: [{ id: "phonecand01", title: "P「Phone Song」MV", channel: "P" }] });
     await sleep(200);
@@ -1020,6 +1038,8 @@ await tclick("#poolClose");
   check("phone link: the fixed-name URL is shown first, for the macro, with the IP below", named.indexOf("回線が変わっても同じ") >= 0
     && named.indexOf("ytvj-abc123.local:28780/phone?k=abc123") < named.indexOf("192.168.1.20"), named);
   check("phone link: how many name questions reached the bridge and were answered is shown", /届いた 42.*答えた 0/.test(named), named);
+  check("phone link: on a public network, a button lets only the phone link in (and takes it back)",
+    fwSeen.before?.shown && fwSeen.before.text.includes("パブリック") && fwSeen.asked && fwSeen.after === "パブリックでの許可を外す" && fwSeen.back, JSON.stringify(fwSeen));
   check("phone link: a song from the phone opens the panel (スマホ)", ok2);
   check("phone link: no answer from the bridge is said (update needed)", noReply.includes("返事がない") && noReply.includes("0.6.0"), noReply);
 }

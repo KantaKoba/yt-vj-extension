@@ -15,6 +15,11 @@ the YouTube search are faked).
    a loopback port), is answered with this PC's address; an IPv6
    question gets "none"; other names get nothing; packets reaching it
    and answers are counted (shown in the console to find where it breaks)
+5. Windows Firewall on a public network (firewall.py): the rules are for
+   this program, public networks, the same subnet and the two ports only;
+   the console's request reaches it (faked here). On Windows in CI (an
+   administrator without a prompt) the rules are really added, seen and
+   taken away again.
 Run: python -B test_phone.py
 """
 import asyncio
@@ -33,6 +38,7 @@ os.makedirs(TMP, exist_ok=True)
 os.environ["YTVJ_LIPSYNC_CACHE"] = tempfile.mkdtemp(prefix="lipsync-phone-", dir=TMP)
 
 import bridge as B  # noqa: E402
+import firewall  # noqa: E402
 import mdns  # noqa: E402
 import phone  # noqa: E402
 import shazam  # noqa: E402
@@ -116,6 +122,20 @@ async def bridge_checks():
         {"id": "phonemv0001", "title": "YOASOBI「アイドル」Official Music Video", "channel": "YOASOBI", "duration": 226}])
     br.phone_host, br.phone_port = "127.0.0.1", free_port()
     br.mdns_port = free_udp_port()
+    fw_calls = []
+
+    class FakeFirewall:
+        allowed = False
+
+        def status(self):
+            return {"public": True, "networks": ["eduroam (Public)"], "allowed": self.allowed}
+
+        def allow(self):
+            fw_calls.append("allow"); self.allowed = True; return True, "ok 1"
+
+        def remove(self):
+            fw_calls.append("remove"); self.allowed = False; return True, "ok 0"
+    br.firewall = FakeFirewall()
     br.load_ref = lambda vid: asyncio.sleep(0)     # no reference fetching here
     port = free_port()
     server = await websockets.serve(br.handle, "127.0.0.1", port)
@@ -140,6 +160,15 @@ async def bridge_checks():
             check("a phone song reaches the console as a Shazam answer with candidates",
                   sh and sh["title"] == "アイドル" and sh["artist"] == "YOASOBI" and sh["candidates"][0]["id"] == "phonemv0001" and sh["pos"] is None,
                   json.dumps(sh, ensure_ascii=False)[:200])
+            check("turning it on tells whether this network is public", br.fw and br.fw["public"], json.dumps(br.fw))
+            await ws.send(json.dumps({"type": "phone-firewall", "allow": True}))
+            fwi = None
+            for _ in range(30):
+                m = json.loads(await asyncio.wait_for(ws.recv(), 5))
+                if m["type"] == "phone-info" and (m.get("fw") or {}).get("allowed"):
+                    fwi = m
+                    break
+            check("the console's request lets the phone link in on public networks", fw_calls == ["allow"] and fwi and "受け付ける" in fwi["fw_msg"], json.dumps(fwi, ensure_ascii=False)[:200])
             await ws.send(json.dumps({"type": "phone", "on": False}))
             await asyncio.sleep(0.3)
             closed = False
@@ -193,5 +222,24 @@ async def mdns_checks():
     r.stop()
 
 asyncio.run(mdns_checks())
+
+# 5. the firewall rules
+s = firewall.allow_script(r"C:\Users\O'Neil\ytvj\ytvj-lipsync.exe", r"C:\Users\O'Neil\.ytvj-lipsync")
+check("rules: this program only, public networks, same subnet, the two ports",
+      "-Program $exe" in s and s.count("-Profile Public") == 2 and s.count("-RemoteAddress LocalSubnet") == 2
+      and "-LocalPort 28780-28781" in s and "-Protocol UDP -LocalPort 5353" in s and "'C:\\Users\\O''Neil\\ytvj\\ytvj-lipsync.exe'" in s)
+check("rules: only our group is removed; block rules we turn off are remembered and turned on again",
+      "Remove-NetFirewallRule" in s and "-Group $g" in s and "Disable-NetFirewallRule" in s and "Set-Content" in s
+      and "Enable-NetFirewallRule -Name" in firewall.remove_script("x") and "Remove-NetFirewallRule" in firewall.remove_script("x"))
+if os.name == "nt" and os.environ.get("CI"):
+    st0 = firewall.status()
+    check("Windows: the network kind can be read without an administrator", st0 is not None and "public" in st0, json.dumps(st0))
+    folder = tempfile.mkdtemp(prefix="fw-", dir=TMP)
+    ok, msg = firewall.allow(folder)
+    st1 = firewall.status()
+    check("Windows: the rules are added (as administrator)", ok and st1 and st1["allowed"], f"{msg} {st1}")
+    ok, msg = firewall.remove(folder)
+    st2 = firewall.status()
+    check("Windows: and taken away again", ok and st2 and not st2["allowed"], f"{msg} {st2}")
 print("PASS" if not failed else f"{failed} FAILED")
 sys.exit(1 if failed else 0)

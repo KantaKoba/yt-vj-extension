@@ -1251,7 +1251,7 @@ async function shazamLoad(i, id, m) {
   shazamMarkDecks();
 }
 // Phone link (docs/phone-link.md): the phone's Shazam app sends songs.
-let phoneOn = false, lsBridgeVer = "";
+let phoneOn = false, lsBridgeVer = "", phoneFw = null;
 function phoneShow(m) {
   phoneAsked = 0;
   phoneOn = !!m.on;
@@ -1268,11 +1268,28 @@ function phoneShow(m) {
   // where a failing link breaks (docs/phone-link.md, 届かないとき)
   if (phoneOn && m.name) u.textContent += `\n名前の問い合わせ: LAN から届いた ${m.name_seen || 0}・答えた ${m.name_answered || 0}`;
   if (phoneOn && m.name_error) u.textContent += `\n名前で答えられない: ${m.name_error}`;
+  // bridge 0.6.5+: Windows Firewall on a public network (a university,
+  // a venue): a rule for the phone link only, instead of making the whole
+  // network private
+  const fw = phoneOn ? m.fw : null, fb = $("#phoneFwBtn");
+  phoneFw = fw;
+  fb.hidden = !(fw && (fw.public || fw.allowed));
+  fb.disabled = false;
+  fb.textContent = fw && fw.allowed ? "パブリックでの許可を外す" : "この回線（パブリック）でも受け付ける";
+  setTxt($("#phoneFw"), !fw ? "" : (m.fw_msg ? m.fw_msg + "。" : "")
+    + (fw.allowed ? "パブリックの回線でも、同じネットワークのスマホから受け付けている"
+      : fw.public ? "この回線は Windows でパブリック扱い。スマホからは届かない（上のボタンで、スマホ連携だけ許可できる）" : ""));
   u.hidden = !phoneOn;
   setTxt($("#phoneErr"), m.error ? "受け付けられない: " + m.error : "");
 }
 // The button always says what happened: not connected, or no answer
 // (a bridge older than 0.6.0 does not know the phone link).
+$("#phoneFwBtn").onclick = () => {
+  if (!lsWs || lsWs.readyState !== 1 || !phoneFw) return;
+  $("#phoneFwBtn").disabled = true;
+  setTxt($("#phoneFw"), "Windows の管理者の確認を待っています（「はい」を押す）…");
+  lsSend({ type: "phone-firewall", allow: !phoneFw.allowed });
+};
 let phoneAsked = 0;
 $("#phoneBtn").onclick = () => {
   if (!lsWs || lsWs.readyState !== 1) { setTxt($("#phoneErr"), "ブリッジ未接続（LIPSYNC補助を確認）"); return; }
