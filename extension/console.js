@@ -1086,6 +1086,11 @@ function detectShow(m) {
   const first = !lsDetect || lsDetect.id !== m.id;
   lsDetect = { id: m.id, title: m.title, pos: m.pos, rate: m.rate || 1, at: Date.now() };
   bar.hidden = false;
+  // bridge 0.6.6+: a song heard in one scan is offered at once as 候補
+  // (about 2.5s after it comes in); 確定 a second later, when a second
+  // scan found it where it should be by then
+  bar.classList.toggle("cand", !!m.cand);
+  setTxt(bar.querySelector(".detKind"), m.cand ? "候補" : "確定");
   setTxt(bar.querySelector(".detTitle"), m.title || m.id);
   setTxt(bar.querySelector(".detPos"), ytvjFmt(m.pos) + (m.score != null ? ` · ${Math.round(m.score * 100)}` : ""));
   if (first) detectButtons();

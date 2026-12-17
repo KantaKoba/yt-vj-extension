@@ -1164,6 +1164,19 @@ bridgeIn.length = 0;
 bridgeSend({ type: "detect", id: "ccccccccccc", title: "Song C", pos: 42.0, rate: 1, score: 0.52 });
 await sleep(200);
 check("detected song offered under the preview", await page.evaluate(() => { const b = document.querySelector("#detectBar"); return !!b && !b.hidden && b.querySelector(".detTitle").textContent === "Song C" && b.querySelectorAll(".detBtns button").length === 4; }));
+// bridge 0.6.6: a song heard once is offered at once as 候補 (with the
+// load buttons), and marked 確定 when confirmed
+{
+  bridgeSend({ type: "detect", id: "ddddddddddd", title: "Song D", pos: 10.0, rate: 1, score: 0.3, cand: true });
+  await sleep(150);
+  const c1 = await page.evaluate(() => { const b = document.querySelector("#detectBar"); return { kind: b.querySelector(".detKind")?.textContent, cand: b.classList.contains("cand"), title: b.querySelector(".detTitle").textContent, btns: b.querySelectorAll(".detBtns button").length }; });
+  bridgeSend({ type: "detect", id: "ddddddddddd", title: "Song D", pos: 11.0, rate: 1, score: 0.4 });
+  await sleep(150);
+  const c2 = await page.evaluate(() => { const b = document.querySelector("#detectBar"); return { kind: b.querySelector(".detKind")?.textContent, cand: b.classList.contains("cand") }; });
+  check("a candidate (heard once) is offered at once as 候補 with the load buttons, then 確定", c1.kind === "候補" && c1.cand && c1.title === "Song D" && c1.btns === 4 && c2.kind === "確定" && !c2.cand, JSON.stringify({ c1, c2 }));
+  bridgeSend({ type: "detect", id: "ccccccccccc", title: "Song C", pos: 42.0, rate: 1, score: 0.52 });
+  await sleep(150);
+}
 const tDet = Date.now();
 await tclick('#detectBar [data-det="1"]');
 let ld = null;

@@ -277,6 +277,9 @@ button.hold.holding::after{width:100%;transition:width .6s linear}
 /* Detected song under the PROGRAM preview: the VJ presses to load. */
 .detectBar{display:flex;gap:8px;align-items:center;margin-top:8px;padding:6px 8px;border:1px solid var(--accent);background:rgba(200,255,0,.06)}
 .detectBar[hidden]{display:none}
+.detectBar.cand{border-style:dashed;background:transparent}
+.detKind{color:var(--accent)}
+.detectBar.cand .detKind{color:var(--muted)}
 .detTitle{flex:1;min-width:0;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .detBtns{display:flex;gap:4px}
 .detBtns button{min-height:28px;padding:3px 8px;font-size:12px;font-family:var(--font-num)}

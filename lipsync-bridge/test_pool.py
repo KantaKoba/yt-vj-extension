@@ -7,6 +7,9 @@ the bridge does. Scenarios:
   2. unrelated audio: no detection
   3. the DJ switches songs: the detection follows
   4. scale: one scan over a 300-song pool stays well under a second
+  6. speed (2026-12-18): after a hard cut to another pool song, stepped
+     every 0.5s as the bridge now does, the new song is offered as a
+     candidate and confirmed within 5s (the 8s window needed about 10s)
   5. pool list: add / dedupe / remove / persist; playlist JSON parsing
 Run: python -B test_pool.py
 """
@@ -96,6 +99,28 @@ def scenario_scale():
     assert t2 - t1 < 1.5
 
 
+def scenario_fast(songs, ident):
+    a = dj_stream(songs["song0000002"], [(0.0, 5.0, 1.0)], 10.0)[0]
+    b, truth = dj_stream(songs["song0000003"], [(0.0, 20.0, 0.97)], 12.0)
+    dj = np.concatenate([a, b])
+    cand = conf = None
+    t = 4.0
+    while t <= 22.0:
+        end = int(t * SR)
+        span = dj[max(0, end - int(4.5 * SR)):end]
+        tf = t - last_frame_lag(len(span))
+        cur = ident.step(extract(span), tf)
+        c = ident.candidate()
+        if t > 10.0:
+            if cand is None and (c and c["id"] == "song0000003" or cur and cur["id"] == "song0000003"):
+                cand = t - 10.0
+            if conf is None and cur and cur["id"] == "song0000003":
+                conf = (t - 10.0, cur["pos"], truth(tf - 10.0))
+        t += 0.5
+    print(f"  after the cut: candidate at +{cand}s, confirmed at +{conf and conf[0]}s (pos {conf and round(conf[1], 2)}, truth {conf and round(conf[2], 2)})")
+    assert cand is not None and cand <= 4.0 and conf and conf[0] <= 5.0 and abs(conf[1] - conf[2]) < 0.3
+
+
 def scenario_pool_list():
     p = Pool()
     assert p.add([("aaaaaaaaaaa", "A"), ("bbbbbbbbbbb", "B"), ("aaaaaaaaaaa", "A again")]) == 2
@@ -131,6 +156,7 @@ def main():
         ("unrelated audio", scenario_unrelated, (ident,)),
         ("DJ switches songs", scenario_switch, (songs, ident)),
         ("scale: 500-song pool", scenario_scale, ()),
+        ("speed: a hard cut is confirmed within 5s", scenario_fast, (songs, ident)),
         ("pool list and playlist parsing", scenario_pool_list, ()),
     ]:
         print(name)
