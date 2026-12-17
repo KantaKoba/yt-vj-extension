@@ -74,8 +74,6 @@ function ensureDeck(i) { while (decks.length <= i) makeSlot(decks.length); retur
 function applyFx(d) {
   if (!d.sync) return;
   const fx = d.sync.fx;
-  // The freeze canvas shows a capture of the already-composited output,
-  // so it must not re-apply filter/transform/blend (double application).
   // Every state message lands here for every deck; write only what
   // changed so unchanged decks cause no style work on the stage.
   const key = JSON.stringify(fx);
@@ -83,6 +81,10 @@ function applyFx(d) {
   d._fxKey = key;
   d.iframe.style.filter = ytvjFxFilterFull(fx, d.i);
   d.iframe.style.transform = ytvjFxTransform(fx);
+  // The freeze frame is the bridge's raw video frame: it gets the same
+  // FX as the player (the blend is on the slot, around both)
+  d.canvas.style.filter = d.iframe.style.filter;
+  d.canvas.style.transform = d.iframe.style.transform;
   d.slot.style.mixBlendMode = ytvjBlendMode(fx);
   ytvjUpdateChromaFilter(fx, d.i);
 }

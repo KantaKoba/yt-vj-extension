@@ -339,8 +339,16 @@ await sleep(200);
 check("blend mode applied", await page.evaluate(() => decks[0].fx.blend === "difference"));
 await page.selectOption('[data-blend="0"]', "chroma-green");
 await sleep(200);
-check("chroma filter on monitor", await page.evaluate(() =>
-  decks[0].iframe.style.filter.includes("ytvjChroma0")));
+// (replaced 2026-12-18: was "chroma filter on monitor". The deck's
+// monitor now shows the deck alone; the key and the blend apply in the
+// PROGRAM preview and the output.)
+check("monitor shows the deck alone: no chroma key, no blend mode", await page.evaluate(() =>
+  !decks[0].iframe.style.filter.includes("ytvjChroma0") && decks[0].iframe.style.mixBlendMode === "normal"),
+  await page.evaluate(() => decks[0].iframe.style.filter + " / " + decks[0].iframe.style.mixBlendMode));
+await page.selectOption('[data-blend="0"]', "multiply");
+await sleep(200);
+check("monitor: a multiply deck is not blended with the deck panel (it went black)", await page.evaluate(() =>
+  decks[0].fx.blend === "multiply" && getComputedStyle(decks[0].iframe).mixBlendMode === "normal"));
 
 // Output window: auto-opened at console init; slot plays, seek freeze shows
 const outPage = ctx.pages().find(p => p.url().includes("output.html"));
@@ -419,6 +427,31 @@ let px = await pvCenter(1);
 check("preview: D2 at 100% fully covers D1", px[2] > 240 && px[0] < 15, px.join(","));
 px = await pvCenter(0.5);
 check("preview: D2 at 50% mixes red and blue", Math.abs(px[0] - 128) < 30 && Math.abs(px[2] - 128) < 30 && px[1] < 15, px.join(","));
+// The output's player letterboxes a 4:3 video with opaque black, and the
+// bars take part in the layer's blend; the preview must do the same
+// (it drew only the picture, so the layer below showed in the bars).
+{
+  await setLayers([1, 1, 0, 0]);
+  const bars = await page.evaluate(async () => {
+    const solid = async (c, w, h) => { const o = new OffscreenCanvas(w, h), g = o.getContext("2d"); g.fillStyle = c; g.fillRect(0, 0, w, h); return createImageBitmap(o); };
+    const red = await solid("#ff0000", 64, 36), white = await solid("#ffffff", 48, 36);
+    const saved = decks.slice(0, 2).map(d => ({ id: d.sync.id, fx: d.fx, frozen: d._monFrozen }));
+    const plainFx = b => ({ hue: 0, sat: 100, invert: false, mono: false, mirror: false, zoom: 1, blend: b, chromaK: 50 });
+    const out = {};
+    for (const b of ["normal", "lighten"]) {
+      decks.slice(0, 2).forEach((d, k) => { d.sync.id = d.sync.id || "pixeltest"; d.fx = plainFx(k ? b : "normal"); d._monFrozen = false; });
+      decks[0]._pvImg = red; decks[1]._pvImg = white;
+      drawProgramPreview();
+      const cv = document.querySelector("#pvCanvas"), g = cv.getContext("2d");
+      out[b] = { edge: [...g.getImageData(3, cv.height >> 1, 1, 1).data].slice(0, 3), mid: [...g.getImageData(cv.width >> 1, cv.height >> 1, 1, 1).data].slice(0, 3) };
+    }
+    decks.slice(0, 2).forEach((d, k) => { d.sync.id = saved[k].id; d.fx = saved[k].fx; d._monFrozen = saved[k].frozen; });
+    decks[1]._pvImg = null;
+    return out;
+  });
+  check("preview: a letterboxed layer's black bars cover the layer below (normal) and blend (lighten), as in the output",
+    bars.normal.edge.every(v => v < 15) && bars.normal.mid.every(v => v > 240) && bars.lighten.edge[0] > 240 && bars.lighten.edge[1] < 15, JSON.stringify(bars));
+}
 // KEY target follows the largest visible contribution.
 await setLayers([1, 0.6, 0, 0]);
 check("KEY target D2 at 60%", await page.evaluate(() => activeDeck === 1 && decks[1].el.classList.contains("kbd-target")));
@@ -440,6 +473,29 @@ check("output slots follow layer opacity", op === "1/visible 0.6/visible", op);
 await setLayers([1, 0.6, 0, 0], [false, true]);
 op = await outOp("1/visible 0/hidden");
 check("output hides a bypassed layer", op === "1/visible 0/hidden", op);
+
+// The output's freeze frame (the bridge's raw video frame) gets the
+// deck's FX like the player, and is letterboxed like it.
+{
+  await page.evaluate(() => { decks[0].fx = { ...decks[0].fx, hue: 90 }; applyFx(0); });
+  let fz = null;
+  for (let k = 0; k < 20 && !(fz && fz.filter.includes("hue-rotate(90deg)")); k++) {
+    await sleep(100);
+    fz = await outPage.evaluate(() => ({ filter: decks[0].canvas.style.filter, fit: getComputedStyle(decks[0].canvas).objectFit }));
+  }
+  check("output: the freeze frame gets the deck's FX and is letterboxed", fz.filter.includes("hue-rotate(90deg)") && fz.fit === "contain", JSON.stringify(fz));
+  await page.evaluate(() => { decks[0].fx = { ...decks[0].fx, hue: 0 }; applyFx(0); });
+}
+// YouTube's own marks (loading ring, play/pause bezel, big play button)
+// are hidden inside the embed by the extension's content CSS.
+{
+  const outFrame = outPage.frames().find(f => f.url().includes("youtube-nocookie.com/embed"));
+  const hid = await outFrame.evaluate(() => ["ytp-spinner", "ytp-bezel", "ytp-large-play-button", "ytp-pause-overlay"].map(c => {
+    const e = document.createElement("div"); e.className = c; document.body.appendChild(e);
+    const v = getComputedStyle(e).display; e.remove(); return v;
+  }));
+  check("embed: YouTube's spinner, bezel, big play button and pause overlay are hidden", hid.every(v => v === "none"), hid.join(","));
+}
 
 // Pipeline speed-up (pipeline-speedup-proposal-2026-12-18): the embed URL
 // carries fs=0 / disablekb=1 and not the dead modestbranding; both pages
@@ -1012,11 +1068,32 @@ await tclick("#poolClose");
   check("a BPM set by hand is not overwritten by the measurement", !!r && r.manual === 140, JSON.stringify(r));
 }
 
+// Next to an enlarged (selected) deck the others are narrow: their skip
+// buttons shrink with them and stay readable (the fixed 14px labels were
+// cut off), on a 1366-wide laptop screen.
+{
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await sleep(500);
+  const fit = await page.evaluate(async () => {
+    selectDeck(0);
+    await new Promise(r => setTimeout(r, 600));
+    const res = [1, 2, 3].map(i => {
+      const bs = [...decks[i].toggleBtn.parentElement.querySelectorAll("button")];
+      const row = decks[i].toggleBtn.parentElement.getBoundingClientRect(), deck = decks[i].el.getBoundingClientRect();
+      return { cut: bs.filter(b => b.scrollWidth > b.clientWidth + 1).map(b => b.textContent), out: row.right > deck.right + 1, fs: getComputedStyle(bs[0]).fontSize, w: Math.round(deck.width) };
+    });
+    selectDeck(0);
+    return res;
+  });
+  check("narrow decks next to an enlarged one: the skip buttons fit, readable (11px or more), not cut", fit.every(r => !r.cut.length && !r.out && parseFloat(r.fs) >= 11), JSON.stringify(fit));
+  await page.setViewportSize({ width: 1280, height: 720 });
+}
+
 // Phone link (docs/phone-link.md): the switch in 詳細 and the URL to give
 // the phone; a song from the phone opens the SHAZAM panel ("スマホ").
 {
   const has = await page.evaluate(() => !!document.querySelector("#phoneBtn"));
-  let ok1 = false, ok2 = false, info = null, noReply = "", named = "";
+  let ok1 = false, ok2 = false, info = null, noReply = "", named = "", urlBox = null;
   const fwSeen = {};
   if (has) {
     bridgeIn.length = 0;
@@ -1036,6 +1113,14 @@ await tclick("#poolClose");
       urls: ["http://ytvj-abc123.local:28780/phone?k=abc123", "http://192.168.1.20:28780/phone?k=abc123"] });
     await sleep(150);
     named = await page.evaluate(() => document.querySelector("#phoneUrl").textContent);
+    urlBox = await page.evaluate(() => {
+      document.querySelector("#advMenu").open = true;
+      const u = document.querySelector("#phoneUrl"), lines = u.textContent.split("\n").length;
+      const lh = parseFloat(getComputedStyle(u).lineHeight);
+      const r = { lines, h: Math.round(u.getBoundingClientRect().height), lh, panelW: Math.round(document.querySelector("#advMenu .advPanel").getBoundingClientRect().width) };
+      document.querySelector("#advMenu").open = false;
+      return r;
+    });
     // bridge 0.6.5: a public network (Windows Firewall): one button lets
     // the phone link in there, and takes it back
     const fwInfo = { type: "phone-info", on: true, name: "ytvj-abc123.local", key: "abc123", port: 28780, urls: ["http://ytvj-abc123.local:28780/phone?k=abc123"] };
@@ -1064,6 +1149,8 @@ await tclick("#poolClose");
   check("phone link: the switch asks the bridge and shows the URL for the phone", ok1, JSON.stringify(info));
   check("phone link: the fixed-name URL is shown first, for the macro, with the IP below", named.indexOf("回線が変わっても同じ") >= 0
     && named.indexOf("ytvj-abc123.local:28780/phone?k=abc123") < named.indexOf("192.168.1.20"), named);
+  check("phone link: the URLs sit on one line each in a wide panel (not a tall column)",
+    !!urlBox && urlBox.h <= urlBox.lines * urlBox.lh + 24 && urlBox.panelW > 420, JSON.stringify(urlBox));
   check("phone link: how many name questions reached the bridge and were answered is shown", /届いた 42.*答えた 0/.test(named), named);
   check("phone link: on a public network, a button lets only the phone link in (and takes it back)",
     fwSeen.before?.shown && fwSeen.before.text.includes("パブリック") && fwSeen.asked && fwSeen.after === "パブリックでの許可を外す" && fwSeen.back, JSON.stringify(fwSeen));

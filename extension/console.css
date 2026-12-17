@@ -199,7 +199,7 @@ main{padding:10px 22px 22px}
 .monitor{position:relative;aspect-ratio:16/9;background:#000;border:1px solid var(--line-hi);overflow:hidden}
 .monitor iframe,.monitor video{width:100%;height:100%;border:0;object-fit:cover;background:#000}
 .monshield{position:absolute;inset:0;background:transparent}
-.monFreeze{position:absolute;inset:0;width:100%;height:100%;background:#000}
+.monFreeze{position:absolute;inset:0;width:100%;height:100%;background:#000;object-fit:contain}
 .deckInfo{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:-2px 6px 8px;padding:4px 0;border-top:1px dashed var(--line);border-bottom:1px dashed var(--line)}
 .deckInfo .micro{font-size:9px;letter-spacing:.16em}
 .deckInfo .lvl{display:flex;align-items:center;gap:6px}
@@ -419,3 +419,22 @@ body.pvOff .sysPanel{flex:0 0 300px}
 body.pvOff .sysPanel .sysTable{grid-template-columns:auto 1fr}
 /* measurement line (詳細 → 計測): one quiet line under each deck */
 .deck .meas{font-size:11px;color:var(--muted,#9a9aa5);font-variant-numeric:tabular-nums;white-space:normal}
+/* the transport follows the deck's width: next to an enlarged (selected)
+   deck the others are narrow, and fixed 14px labels / a 64px play button
+   pushed the skip buttons out of view. On a narrow deck the play button
+   takes its own row above the six skip buttons, which then have room
+   for a readable size (one row of seven left them about 10px). */
+.deck{container-type:inline-size}
+@container (max-width:300px){
+  .deck .row.transport{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:3px}
+  .deck .row.transport button{max-width:none;min-height:30px;padding:4px 0;font-size:clamp(11px,5.4cqw,14px);letter-spacing:-.01em}
+  .deck .row.transport [data-act="toggle"]{grid-column:1 / -1;order:-1;max-width:none;min-width:0;min-height:30px;font-size:16px}
+}
+/* 詳細: the panel takes the width of what it shows (it was squeezed to
+   its 260px minimum, so the phone link's URLs broke into a tall column);
+   the phone link's URL block sits on its own full-width line */
+#advMenu .advPanel{width:max-content;max-width:min(640px,calc(100vw - 32px))}
+.phone-box{flex-wrap:wrap}
+.phone-box #phoneUrl{flex:1 0 100%;white-space:pre;text-transform:none;letter-spacing:.02em;word-break:normal;overflow-x:auto;line-height:1.5}
+.phone-box #phoneFw,.phone-box #phoneErr{flex:1 0 100%;white-space:normal}
+.phone-box #phoneFw:empty,.phone-box #phoneErr:empty{display:none}

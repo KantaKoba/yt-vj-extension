@@ -405,9 +405,15 @@ function applyDeck(i) {
 function applyFx(i) {
   const d = decks[i];
   d.sync.fx = d.fx;
-  d.iframe.style.filter = ytvjFxFilterFull(d.fx, i);
-  d.iframe.style.transform = ytvjFxTransform(d.fx);
-  d.iframe.style.mixBlendMode = ytvjBlendMode(d.fx);
+  // The deck's monitor shows the deck alone: its FX, but no blend mode or
+  // chroma key (those combine it with the layers below, which only the
+  // PROGRAM preview and the output have; on the deck's dark panel a
+  // multiply or darken turned the monitor black).
+  const own = ytvjFxFilter(d.fx), tf = ytvjFxTransform(d.fx);
+  d.iframe.style.filter = own;
+  d.iframe.style.transform = tf;
+  d.iframe.style.mixBlendMode = "normal";
+  if (d.monCanvas) { d.monCanvas.style.filter = own; d.monCanvas.style.transform = tf; }
   ytvjUpdateChromaFilter(d.fx, i);
   sendStateSoon();
 }
@@ -1509,19 +1515,29 @@ function pvDrawDeck(ctx, d, i, W, H) {
   const fx = d.fx;
   const key = JSON.stringify(fx);
   if (key !== d._pvFxKey) { d._pvFxKey = key; ytvjUpdateChromaFilter(fx, i); }
+  // The deck as the output's player shows it: the whole frame fitted
+  // (the player letterboxes; UI crop only moves its title bar and
+  // controls out of view), zoom/mirror, on the player's opaque black.
+  // The black bars take part in the blend as they do in the output (a
+  // multiply blacks out what is below them), so the layer is drawn
+  // whole first and then blended.
+  const L = d._pvLayer || (d._pvLayer = document.createElement("canvas"));
+  if (L.width !== W || L.height !== H) { L.width = W; L.height = H; }
+  const lc = L.getContext("2d");
+  lc.setTransform(1, 0, 0, 1, 0, 0);
+  lc.fillStyle = "#000";
+  lc.fillRect(0, 0, W, H);
+  const scale = Math.min(W / sw, H / sh) * (fx.zoom || 1);
+  lc.translate(W / 2, H / 2);
+  lc.scale(scale * (fx.mirror ? -1 : 1), scale);
+  lc.drawImage(src, -sw / 2, -sh / 2);
   ctx.save();
   ctx.globalAlpha = eff;
   ctx.globalCompositeOperation = PV_BLEND[fx.blend] || "source-over";
   // An identity FX still costs a filter pass per draw; skip it.
   const plain = !fx.hue && (fx.sat == null || fx.sat === 100) && !fx.invert && !fx.mono && !(fx.blend || "").startsWith("chroma");
   try { ctx.filter = plain ? "none" : ytvjFxFilterFull(fx, i); } catch (e) { ctx.filter = "none"; }
-  // Fit the whole frame, as the output's YouTube player does (it
-  // letterboxes; UI crop only moves its title bar and controls out of
-  // view, the picture is not enlarged), then zoom/mirror.
-  const scale = Math.min(W / sw, H / sh) * (fx.zoom || 1);
-  ctx.translate(W / 2, H / 2);
-  ctx.scale(scale * (fx.mirror ? -1 : 1), scale);
-  ctx.drawImage(src, -sw / 2, -sh / 2);
+  ctx.drawImage(L, 0, 0);
   ctx.restore();
   return true;
 }

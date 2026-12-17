@@ -1,0 +1,12 @@
+/* Inside the YouTube embed (content script CSS): the player's own marks
+   never reach the VJ picture. After a skip, YouTube shows its loading
+   ring and the play / pause bezel in the centre; the big play button and
+   the "more videos" overlay appear when paused. The console and output
+   cover seeks with a still frame, but these marks can outlast it. */
+.ytp-spinner,
+.ytp-bezel,
+.ytp-bezel-text-wrapper,
+.ytp-large-play-button,
+.ytp-pause-overlay {
+  display: none !important;
+}
