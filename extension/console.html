@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="referrer" content="strict-origin-when-cross-origin">
 <title>YT-VJ BPM Sync Console</title>
+<!-- the players' first load (the iframes then stay resident) -->
+<link rel="preconnect" href="https://www.youtube-nocookie.com">
 <link rel="stylesheet" href="console.css">
 </head>
 <body>
@@ -71,6 +73,11 @@
           <button id="phoneFwBtn" hidden title="Windows のファイアウォールに、スマホ連携の受け付けだけを許可する規則を足す（パブリックの回線だけ、同じサブネットから、28780〜28781 と 5353 番だけ）。管理者の確認が出る">この回線（パブリック）でも受け付ける</button>
           <span id="phoneFw" class="micro"></span>
           <span id="phoneErr" class="micro warnText"></span>
+        </div>
+        <div class="lipsync-box" title="各デッキのずれ（出力・監視）と先読みの秒数、画面の描画間隔（rAF p95）を表示する。遅い・ずれると感じたときに、数字で原因を探すため。シークの着地時間は各デッキの「診断・復旧」">
+          <label>計測</label>
+          <button id="measBtn">計測表示 OFF</button>
+          <span id="measSys" class="micro"></span>
         </div>
         <div class="lipsync-box" title="LipSync の補助プログラム（コンソールを開くと自動で起動）">
           <label>LIPSYNC補助</label>

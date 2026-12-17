@@ -440,6 +440,33 @@ check("output slots follow layer opacity", op === "1/visible 0.6/visible", op);
 await setLayers([1, 0.6, 0, 0], [false, true]);
 op = await outOp("1/visible 0/hidden");
 check("output hides a bypassed layer", op === "1/visible 0/hidden", op);
+
+// Pipeline speed-up (pipeline-speedup-proposal-2026-12-18): the embed URL
+// carries fs=0 / disablekb=1 and not the dead modestbranding; both pages
+// preconnect to the embed host; 詳細 → 計測 shows each deck's drift
+// (output and monitor), the buffer ahead and both windows' rAF p95.
+{
+  const src = await outPage.evaluate(() => (document.querySelector(".slot iframe") || {}).src || "");
+  const pre = await Promise.all([page, outPage].map(p => p.evaluate(() => !!document.querySelector('link[rel=preconnect][href="https://www.youtube-nocookie.com"]'))));
+  check("embed: fs=0 and disablekb=1, no modestbranding; both pages preconnect",
+    /[?&]fs=0/.test(src) && /[?&]disablekb=1/.test(src) && !/modestbranding/.test(src) && pre.every(Boolean), src.slice(0, 200) + " " + pre);
+  const has = await page.evaluate(() => !!document.querySelector("#measBtn"));
+  let meas = null;
+  if (has) {
+    await page.evaluate(() => document.querySelector("#measBtn").click());
+    await sleep(3000);
+    meas = await page.evaluate(() => ({ deck: (document.querySelector(".deck .meas:not([hidden])") || {}).textContent || "", sys: document.querySelector("#measSys").textContent }));
+    await page.evaluate(() => document.querySelector("#measBtn").click());
+    await sleep(700);
+    meas.off = await page.evaluate(() => document.querySelector("#measSys").textContent === "" && !document.querySelector(".deck .meas:not([hidden])"));
+    meas.outLoop = await outPage.evaluate(() => rafMeter.on);
+  }
+  check("measurement: each deck's drift (output and monitor) and buffer ahead, in ms / s",
+    !!meas && /ずれ 出力 [+-]\d+ms（最大 \d+）・監視 [+-]\d+ms/.test(meas.deck)
+    && [...meas.deck.matchAll(/最大 (\d+)/g)].every(x => +x[1] < 1000) && /先読み 出力 (\d+\.\d|なし)/.test(meas.deck), JSON.stringify(meas));
+  check("measurement: rAF p95 of the output and the console; off again stops the output's loop",
+    !!meas && /rAF p95 出力 [\d.]+ms（最大 \d+）・コンソール [\d.]+ms/.test(meas.sys) && meas.off && meas.outLoop === false, JSON.stringify(meas));
+}
 await setLayers([1, 0.6, 0, 0], [false, false], 1);
 op = await outOp("0/hidden 0.6/visible");
 check("output shows the solo layer only", op === "0/hidden 0.6/visible", op);

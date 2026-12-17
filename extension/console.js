@@ -51,10 +51,12 @@ function sendStateSoon() { clearTimeout(stateTimer); stateTimer = setTimeout(sen
 setInterval(() => sendState(), 5000);
 bc.onmessage = e => {
   const m = e.data || {};
-  if (m.t === "ready") sendState();
+  if (m.t === "ready") { sendState(); if (measOn) bc.postMessage({ t: "measure", on: true }); }
+  if (m.t === "perf") outRaf = m.raf;
   if (m.t === "pos" && decks[m.deck]) {
     const d = decks[m.deck];
     d.outState = m.playerState; d._outAt = Date.now();
+    if (m.meas !== undefined) d._outMeas = m.meas;
     // Fallback only: the console's own monitor is the source of the
     // duration (see setDuration); the output fills it if still unknown.
     if (m.duration > 0 && d.sync && !d.sync.duration) setDuration(d, m.duration);
@@ -132,10 +134,11 @@ function makeDeck(i) {
     <details class="more"><summary>診断・復旧</summary>
       <div class="row"><button data-act="reloadmon" class="hold" title="長押しでモニターのプレイヤーを読み込み直す">プレイヤー再読込</button></div>
       <div class="row status" style="color:#9c9;font-size:12px"></div>
-    </details>`;
+    </details>
+    <div class="row meas" hidden></div>`;
   $("#decks").appendChild(el);
   d.el = el; d.titleEl = el.querySelector(".title"); d.urlInput = el.querySelector("input[type=text]");
-  d.srcInput = el.querySelector("input[type=number]"); d.rateEl = el.querySelector(".rate"); d.statusEl = el.querySelector(".status");
+  d.srcInput = el.querySelector("input[type=number]"); d.rateEl = el.querySelector(".rate"); d.statusEl = el.querySelector(".status"); d.measEl = el.querySelector(".meas"); d.meter = ytvjDriftMeter();
   d.iframe = el.querySelector(".monitor iframe");
   d.player = ytvjCreatePlayer(d.iframe, st => { if (d.engine) d.engine.onStateChange(st); });
   d.engine = ytvjCreateEngine({
@@ -165,6 +168,7 @@ function makeDeck(i) {
     },
     // Trace: first report at the target (seek landing or bend convergence).
     onDomState: ds => {
+      d.meter.sample(ds, d.sync);
       const tr = seekTraceFor(d);
       if (tr && !tr.conv && !ds.seeking && Math.abs(ds.pos - ytvjExpected(d.sync, Date.now())) < 0.05) { tr.conv = ytvjNow(); seekTraceMaybeDone(d); }
     },
@@ -1877,3 +1881,40 @@ fitPreviewRes();
   new ResizeObserver(size).observe(document.body);
   size(); move();
 }
+
+// Measurement (詳細 → 計測): per deck, how far the output and the console's
+// monitor are from where they should be, and how much each has buffered
+// ahead; for each window, the frame pacing (rAF p95). Seek landing times
+// are in each deck's 診断・復旧 line (内/外 = in / out of the buffer). Off
+// by default; the output's rAF loop runs only while this is on.
+let measOn = false, outRaf = null, measTimer = 0;
+const consoleRaf = ytvjRafMeter();
+function measFmt(x) {
+  if (!x) return "—";
+  return `${x.cur >= 0 ? "+" : ""}${x.cur}ms（最大 ${x.max}）`;
+}
+function measAhead(a) { return a == null ? "—" : a < 0 ? "なし" : a.toFixed(1) + "s"; }
+function measShow() {
+  decks.forEach(d => {
+    if (!d.measEl) return;
+    const on = measOn && d.sync && d.sync.id;
+    d.measEl.hidden = !on;
+    if (!on) return;
+    const o = d._outMeas, c = d.meter.read();
+    setTxt(d.measEl, `ずれ 出力 ${measFmt(o)}・監視 ${measFmt(c)}｜先読み 出力 ${measAhead(o && o.ahead)}・監視 ${measAhead(c && c.ahead)}`);
+  });
+  const r = x => x ? `${x.p95}ms（最大 ${x.max}）` : "—";
+  setTxt($("#measSys"), measOn ? `rAF p95 出力 ${r(outRaf)}・コンソール ${r(consoleRaf.read())}` : "");
+}
+$("#measBtn").onclick = () => {
+  measOn = !measOn;
+  outRaf = null;
+  decks.forEach(d => { d._outMeas = null; });
+  consoleRaf.set(measOn);
+  bc.postMessage({ t: "measure", on: measOn });
+  $("#measBtn").textContent = measOn ? "計測表示 ON" : "計測表示 OFF";
+  $("#measBtn").classList.toggle("active", measOn);
+  clearInterval(measTimer);
+  if (measOn) measTimer = setInterval(measShow, 500);
+  measShow();
+};

@@ -87,7 +87,7 @@ function ytvjLiveState(player) {
 }
 function ytvjEmbedUrl(id, muted) {
   return "https://www.youtube-nocookie.com/embed/" + id +
-    "?enablejsapi=1&autoplay=1&controls=0&rel=0&iv_load_policy=3&cc_load_policy=0&modestbranding=1&ytvj=1" +
+    "?enablejsapi=1&autoplay=1&controls=0&rel=0&iv_load_policy=3&cc_load_policy=0&fs=0&disablekb=1&ytvj=1" +
     (muted ? "&mute=1" : "") + "&origin=" + encodeURIComponent(location.origin);
 }
 
@@ -234,6 +234,46 @@ function ytvjDrawSnap(canvas, src) {
 
 // Absolute epoch ms with sub-ms resolution, comparable across frames.
 function ytvjNow() { return performance.timeOrigin + performance.now(); }
+
+// Measurement (docs/claude-spec-v2-log.md, 計測表示): how far a player is
+// from where it should be (ms, now and the largest of the last 10 s) and
+// how much it has buffered ahead (s). Fed with the dom bridge's reports.
+function ytvjDriftMeter() {
+  const m = { cur: null, ahead: null, hist: [] };
+  m.sample = (ds, sd) => {
+    if (!ds || !sd || !sd.id) return;
+    if (ds.ahead != null) m.ahead = ds.ahead;
+    if (sd.paused || ds.paused || ds.seeking || ds.ad || ds.readyState < 3) return;
+    const now = Date.now(), d = (ds.pos - ytvjExpected(sd, now)) * 1000;
+    // 1 s or more is a seek about to happen (its landing time is in the
+    // seek trace), not drift
+    if (Math.abs(d) >= 1000) return;
+    m.cur = d;
+    m.hist.push([now, Math.abs(d)]);
+    while (m.hist[0][0] < now - 10000) m.hist.shift();
+  };
+  m.max = () => m.hist.reduce((a, h) => Math.max(a, h[1]), 0);
+  m.read = () => m.cur == null ? null : { cur: Math.round(m.cur), max: Math.round(m.max()), ahead: m.ahead };
+  return m;
+}
+// Frame pacing of a window (requestAnimationFrame intervals, p95 and the
+// largest of the last ~4 s). Runs only while the measurement is shown.
+function ytvjRafMeter() {
+  const m = { on: false, last: 0, iv: [] };
+  const loop = t => {
+    if (!m.on) return;
+    if (m.last) { m.iv.push(t - m.last); if (m.iv.length > 240) m.iv.shift(); }
+    m.last = t;
+    requestAnimationFrame(loop);
+  };
+  m.set = on => { if (on === m.on) return; m.on = on; m.last = 0; m.iv = []; if (on) requestAnimationFrame(loop); };
+  m.read = () => {
+    if (m.iv.length < 20) return null;
+    const s = m.iv.slice().sort((a, b) => a - b);
+    return { p95: Math.round(s[Math.floor(s.length * 0.95)] * 10) / 10, max: Math.round(s[s.length - 1]) };
+  };
+  return m;
+}
 
 function ytvjCreateEngine(opts) {
   const player = opts.player, getSync = opts.getSync, freeze = !!opts.freeze;

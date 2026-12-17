@@ -417,3 +417,5 @@ body.pvOff .mch input[type=range]{height:30px}
 body.pvOff .mch button{min-height:38px;padding:4px 14px;font-size:13px}
 body.pvOff .sysPanel{flex:0 0 300px}
 body.pvOff .sysPanel .sysTable{grid-template-columns:auto 1fr}
+/* measurement line (詳細 → 計測): one quiet line under each deck */
+.deck .meas{font-size:11px;color:var(--muted,#9a9aa5);font-variant-numeric:tabular-nums;white-space:normal}

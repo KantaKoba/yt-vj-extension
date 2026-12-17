@@ -33,7 +33,7 @@ function makeSlot(i) {
   slot.className = "slot" + (i === 0 ? " on" : "");
   slot.innerHTML = `<iframe allow="autoplay; encrypted-media" referrerpolicy="strict-origin-when-cross-origin" style="display:none"></iframe><canvas class="freezeFrame" style="display:none"></canvas>`;
   $("#slots").appendChild(slot);
-  const d = { i, sync: null, ccOn: false };
+  const d = { i, sync: null, ccOn: false, meter: ytvjDriftMeter() };
   d.slot = slot;
   d.iframe = slot.querySelector("iframe");
   d.canvas = slot.querySelector("canvas");
@@ -64,7 +64,8 @@ function makeSlot(i) {
     },
     onSeekEnd: () => {
       if (d._seekFreeze && !(d.sync && d.sync.paused)) { d._seekFreeze = false; d.canvas.style.display = "none"; }
-    }
+    },
+    onDomState: ds => d.meter.sample(ds, d.sync)
   });
   decks[i] = d;
   return d;
@@ -132,13 +133,17 @@ bc.onmessage = e => {
   if (m.t === "state") applyState(m);
   if (m.t === "reloadAll") decks.forEach(d => { if (d.sync && d.sync.id) d.engine.reload(); });
   if (m.t === "reloadDeck" && decks[m.deck]) decks[m.deck].engine.reload();
+  if (m.t === "measure") rafMeter.set(!!m.on);
 };
+const rafMeter = ytvjRafMeter();
 
 // Report player state (for the console's output status dot) and duration.
 setInterval(() => {
   decks.forEach(d => {
-    if (d.sync && d.sync.id) bc.postMessage({ t: "pos", deck: d.i, playerState: ytvjLiveState(d.player), duration: d.player.duration });
+    if (d.sync && d.sync.id) bc.postMessage({ t: "pos", deck: d.i, playerState: ytvjLiveState(d.player), duration: d.player.duration,
+      meas: rafMeter.on ? d.meter.read() : undefined });
   });
+  if (rafMeter.on) bc.postMessage({ t: "perf", raf: rafMeter.read() });
 }, 500);
 
 $("#fsBtn").onclick = () => {

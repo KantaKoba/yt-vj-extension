@@ -101,6 +101,7 @@
       readyState: video.readyState, duration: video.duration || 0,
       seeking: !!video.seeking, rate: video.playbackRate,
       muted: !!video.muted, volume: video.volume, ended: !!video.ended, plan, seekSeq, landedSeq,
+      ahead: bufferedAt(video.currentTime),   // s buffered ahead (-1: none)
       // An ad plays in the same <video>: its duration and its ending are
       // not the video's, and the console must ignore them.
       ad: adShowing()
