@@ -165,7 +165,7 @@
   <aside id="poolDrawer" class="drawer">
     <div class="drawerTop">
       <div class="hist-head"><span>プール（曲の特定用）</span><span id="poolCount" class="micro"></span><button id="poolClose" title="閉じる">×</button></div>
-      <input id="poolSearch" type="search" placeholder="プールを検索（曲名・アーティスト・ID）" autocomplete="off"><span id="poolHits" class="micro"></span>
+      <div class="poolSearchRow"><input id="poolSearch" type="search" placeholder="プールを検索（曲名・アーティスト・ID）" autocomplete="off"><button id="poolNoFp" title="指紋のない曲だけを出す（↻ で先に作れる）">指紋なしだけ</button></div><span id="poolHits" class="micro"></span>
     </div>
     <p id="poolOffline" class="hint">LipSync ブリッジ（start-lipsync-bridge.bat）を起動すると使えます。</p>
     <div class="poolRow"><input id="poolUrl" type="text" placeholder="再生リスト・動画の URL、または JSON（ファイルはここへドロップ）"><button id="poolAddBtn">追加</button></div>

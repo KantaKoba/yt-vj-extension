@@ -290,7 +290,13 @@ button.hold.holding::after{width:100%;transition:width .6s linear}
 /* the drawer's head (title, ×, the pool's search) stays at the top while
    the list scrolls, so the drawer can be closed from anywhere in it */
 .drawerTop{position:sticky;top:-14px;z-index:3;margin:-14px -14px 8px;padding:14px 14px 8px;background:var(--panel)}
-#poolSearch{width:100%;box-sizing:border-box;margin-top:8px;background:#000;color:#fff;border:1px solid var(--line-hi);border-radius:var(--r);padding:7px 8px;font-size:13px}
+.poolSearchRow{display:flex;gap:6px;align-items:center;margin-top:8px}
+.poolSearchRow button{flex:0 0 auto;min-height:32px;font-size:12px;padding:4px 8px}
+.pool-item .fpTag{flex:0 0 auto;font-family:var(--font-micro);font-size:10px;letter-spacing:.1em;padding:2px 5px;border:1px solid var(--line-hi);border-radius:var(--r)}
+.pool-item .fpTag.on{color:#000;background:var(--accent);border-color:var(--accent)}
+.pool-item .fpTag.off{color:var(--accent2);border-color:var(--accent2)}
+.pool-item .fpTag[hidden]{display:none}
+#poolSearch{flex:1;min-width:0;width:100%;box-sizing:border-box;background:#000;color:#fff;border:1px solid var(--line-hi);border-radius:var(--r);padding:7px 8px;font-size:13px}
 #poolHits{display:block;margin-top:4px}
 #poolHits:empty{display:none}
 .hist-head span{flex:1;font-family:var(--font-micro);font-size:11px;letter-spacing:.2em;color:var(--muted)}

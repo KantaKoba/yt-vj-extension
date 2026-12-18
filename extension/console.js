@@ -1066,13 +1066,21 @@ function poolShow(m) {
     const div = document.createElement("div");
     div.className = "pool-item";
     div.dataset.id = it.id;
-    div.innerHTML = `<img class="thumb" loading="lazy" alt=""><div class="meta"><div class="t"></div><div class="st"></div></div><button data-re title="この曲を YouTube から解析し直す（指紋も作り直す）">↻</button><button data-rm title="プールから外す">×</button>`;
+    div.innerHTML = `<img class="thumb" loading="lazy" alt=""><div class="meta"><div class="t"></div><div class="st"></div></div><span class="fpTag"></span><button data-re title="この曲を YouTube から解析し直す（指紋も作り直す）">↻</button><button data-rm title="プールから外す">×</button>`;
     div.querySelector(".thumb").src = "https://i.ytimg.com/vi/" + encodeURIComponent(it.id) + "/mqdefault.jpg";
     div.querySelector(".t").textContent = it.title || it.id;
     const st = div.querySelector(".st");
     st.textContent = (POOL_STATE[it.state] || it.state) + (it.code && (it.state === "error" || it.code === "rate") ? "：" + (LS_REF_ERR[it.code] || it.code) : "")
-      + (it.state !== "ready" ? "" : it.redo ? (it.fpBusy ? "（再解析中…）" : "（再解析待ち）") : it.fp === false ? (it.fpBusy ? "（指紋を作成中…）" : "（指紋なし）") : "");
+      + (it.state !== "ready" ? "" : it.redo ? (it.fpBusy ? "（再解析中…）" : "（再解析待ち）") : it.fp === false && it.fpBusy ? "（指紋を作成中…）" : "");
     st.classList.add(it.state);
+    // fingerprints at a glance (bridge 0.6.8+): 指紋 = found fast and
+    // surely; なし = by band energy only (slower, no candidates)
+    const tag = div.querySelector(".fpTag");
+    if (it.state === "ready" && it.fp != null) {
+      tag.textContent = it.fp ? "指紋" : "指紋なし";
+      tag.classList.add(it.fp ? "on" : "off");
+      tag.title = it.fp ? "指紋あり: 約1〜2秒で、取り違えなく見つかる" : "指紋なし: 見つけるのが遅く（約5秒）、取り逃すこともある。自動で作り直し待ち（↻ で先に作れる）";
+    } else tag.hidden = true;
     if (it.msg) st.title = it.msg;   // the exact reason, on hover
     div.querySelector("[data-rm]").onclick = () => lsSend({ type: "pool-remove", id: it.id });
     div.querySelector("[data-re]").onclick = () => lsSend({ type: "pool-reanalyze", id: it.id });
@@ -1085,16 +1093,18 @@ function poolShow(m) {
 function poolNorm(s) { return String(s || "").normalize("NFKC").toLowerCase(); }
 function poolFilter() {
   const words = poolNorm($("#poolSearch").value).split(/\s+/).filter(Boolean);
+  const noFp = $("#poolNoFp").classList.contains("active");
   let n = 0;
   $("#poolList").querySelectorAll(".pool-item").forEach(div => {
     const it = poolItems.find(x => x.id === div.dataset.id) || {};
     const hay = poolNorm((it.title || "") + " " + it.id);
-    const show = words.every(w => hay.includes(w));
+    const show = words.every(w => hay.includes(w)) && (!noFp || (it.state === "ready" && it.fp === false));
     div.hidden = !show;
     if (show) n++;
   });
-  setTxt($("#poolHits"), words.length ? `${n}件 / ${poolItems.length}曲` : "");
+  setTxt($("#poolHits"), words.length || noFp ? `${n}件 / ${poolItems.length}曲` : "");
 }
+$("#poolNoFp").onclick = () => { $("#poolNoFp").classList.toggle("active"); poolFilter(); };
 $("#poolSearch").addEventListener("input", poolFilter);
 function poolAdd(items) { if (items.length) lsSend({ type: "pool-add", items }); }
 function detectBtnShow() {
@@ -1112,7 +1122,7 @@ function detectShow(m) {
   // (about 2.5s after it comes in); 確定 a second later, when a second
   // scan found it where it should be by then
   bar.classList.toggle("cand", !!m.cand);
-  setTxt(bar.querySelector(".detKind"), m.cand ? "候補" : "確定");
+  setTxt(bar.querySelector(".detKind"), (m.cand ? "候補" : "確定") + (m.fp ? "・指紋" : m.fp === false ? "・指紋なし" : ""));
   setTxt(bar.querySelector(".detTitle"), m.title || m.id);
   setTxt(bar.querySelector(".detPos"), ytvjFmt(m.pos) + (m.score != null ? ` · ${Math.round(m.score * 100)}` : ""));
   if (first) detectButtons();

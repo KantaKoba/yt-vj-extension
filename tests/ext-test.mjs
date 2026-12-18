@@ -856,7 +856,16 @@ check("pool list shows titles, states and progress", await page.evaluate(() => {
   bridgeIn.length = 0;
   const fpv = await page.evaluate(async () => {
     const st = id => document.querySelector(`#poolList .pool-item[data-id="${id}"] .st`)?.textContent;
-    const r = { prog: document.querySelector("#poolProgress").textContent, a: st("aaaaaaaaaaa"), b: st("bbbbbbbbbbb"), c: st("ccccccccccc"), d: st("ddddddddddd") };
+    const tag = id => { const t = document.querySelector(`#poolList .pool-item[data-id="${id}"] .fpTag`); return t && !t.hidden ? t.textContent : ""; };
+    const r = { prog: document.querySelector("#poolProgress").textContent, a: st("aaaaaaaaaaa"), b: st("bbbbbbbbbbb"), c: st("ccccccccccc"), d: st("ddddddddddd"),
+      ta: tag("aaaaaaaaaaa"), tb: tag("bbbbbbbbbbb") };
+    // 指紋なしだけ: only the songs without fingerprints
+    const nf = document.querySelector("#poolNoFp");
+    if (nf) {
+      nf.click();
+      r.onlyNoFp = [...document.querySelectorAll("#poolList .pool-item")].filter(d => !d.hidden).map(d => d.dataset.id);
+      nf.click();
+    }
     document.querySelector('#poolList .pool-item[data-id="bbbbbbbbbbb"] [data-re]')?.click();
     const all = document.querySelector("#poolReanalyzeAll");
     if (all) { all.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })); await new Promise(z => setTimeout(z, 900)); all.dispatchEvent(new PointerEvent("pointerup", { bubbles: true })); }
@@ -865,7 +874,9 @@ check("pool list shows titles, states and progress", await page.evaluate(() => {
   await sleep(200);
   const one = bridgeIn.some(m => m.type === "pool-reanalyze" && m.id === "bbbbbbbbbbb"), all = bridgeIn.some(m => m.type === "pool-reanalyze" && m.all === true);
   check("pool: fingerprints counted, and a song without them (or being re-analysed) says so", fpv.prog.includes("指紋 2/4") && fpv.a === "解析済み"
-    && fpv.b.includes("指紋なし") && fpv.c.includes("指紋を作成中") && fpv.d.includes("再解析待ち"), JSON.stringify(fpv));
+    && fpv.c.includes("指紋を作成中") && fpv.d.includes("再解析待ち"), JSON.stringify(fpv));
+  check("pool: each song shows 指紋 / 指紋なし, and 指紋なしだけ lists only those without", fpv.ta === "指紋" && fpv.tb === "指紋なし"
+    && JSON.stringify(fpv.onlyNoFp) === JSON.stringify(["bbbbbbbbbbb", "ccccccccccc"]), JSON.stringify(fpv));
   check("pool: ↻ re-analyses one song, a long press on 全曲を再解析 every song", one && all, JSON.stringify(bridgeIn.filter(m => m.type === "pool-reanalyze")));
 }
 // Pool search (song / artist words or the id, any letter width), and the
@@ -1234,10 +1245,14 @@ check("detected song offered under the preview", await page.evaluate(() => { con
   bridgeSend({ type: "detect", id: "ddddddddddd", title: "Song D", pos: 10.0, rate: 1, score: 0.3, cand: true });
   await sleep(150);
   const c1 = await page.evaluate(() => { const b = document.querySelector("#detectBar"); return { kind: b.querySelector(".detKind")?.textContent, cand: b.classList.contains("cand"), title: b.querySelector(".detTitle").textContent, btns: b.querySelectorAll(".detBtns button").length }; });
+  bridgeSend({ type: "detect", id: "ddddddddddd", title: "Song D", pos: 10.5, rate: 1, score: 0.3, cand: true, fp: true });
+  await sleep(150);
+  c1.fpKind = await page.evaluate(() => document.querySelector("#detectBar .detKind")?.textContent);
   bridgeSend({ type: "detect", id: "ddddddddddd", title: "Song D", pos: 11.0, rate: 1, score: 0.4 });
   await sleep(150);
   const c2 = await page.evaluate(() => { const b = document.querySelector("#detectBar"); return { kind: b.querySelector(".detKind")?.textContent, cand: b.classList.contains("cand") }; });
-  check("a candidate (heard once) is offered at once as 候補 with the load buttons, then 確定", c1.kind === "候補" && c1.cand && c1.title === "Song D" && c1.btns === 4 && c2.kind === "確定" && !c2.cand, JSON.stringify({ c1, c2 }));
+  check("a candidate (heard once) is offered at once as 候補 with the load buttons, then 確定", c1.kind.startsWith("候補") && c1.cand && c1.title === "Song D" && c1.btns === 4 && c2.kind.startsWith("確定") && !c2.cand, JSON.stringify({ c1, c2 }));
+  check("detection says when it came from the song's fingerprints (候補・指紋)", c1.fpKind === "候補・指紋", JSON.stringify(c1));
   bridgeSend({ type: "detect", id: "ccccccccccc", title: "Song C", pos: 42.0, rate: 1, score: 0.52 });
   await sleep(150);
 }
