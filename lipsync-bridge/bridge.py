@@ -99,7 +99,7 @@ import shazam
 import tempo
 import tools
 
-BRIDGE_VERSION = "0.6.8"
+BRIDGE_VERSION = "0.6.9"
 
 SPAN_S = 14.0         # audio kept for feature extraction
 LIVE_S = 12.0         # features handed to the matcher
@@ -562,8 +562,8 @@ class Bridge:
                 await self.broadcast({"type": "detect", "id": None})
 
     def _detect_step(self):
-        self.ident.rebuild_if_needed()
         self.ident.rebuild_prints_if_needed()
+        self.ident.rebuild_if_needed()
         # only what the identifier looks at (plus the features' context)
         span = self.samples[-int((ID_WIN_S + 1.5) * SR):]
         feats = extract(span)
