@@ -7,11 +7,21 @@ against every pool reference at once.
 
 Identification: each song's coarse features (12.5fps x 12 bands, z-norm)
 are laid end to end on one long timeline with silent gaps; the live
-window (last 8s) is correlated against the whole timeline per rate
+window (last 3s) is correlated against the whole timeline per rate
 (0.91-1.09 in steps of 0.03) by blockwise FFT, so a few hundred songs
 cost a fraction of a second. The best song must clear a score and a
-margin over the best *other* song, then be confirmed by consecutive
-scans that agree in position (as the matcher's search does).
+margin over the best *other* song, then be confirmed by a second scan at
+least 1s later that agrees in position: the place in the song must have
+moved on by exactly the time that passed (what an offline pool knows and
+Shazam does not).
+
+Speed (2026-12-18, docs/claude-spec-v2-log.md): the window was 8s with 3
+agreeing scans 1s apart, about 10s after a song came in. Measured on 16
+real MVs (DJ tempo x0.96-1.04, speaker, room noise down to 3dB SNR, hard
+cuts and 8s crossfades): 3s and 2 scans confirm a hard cut in 3.5s
+(median; was 11s) with no wrong song; 2.5s confirmed wrong songs. The
+first scan's answer, when it clears a stricter score, is offered at once
+as a candidate (about 2.5-3s).
 """
 import json
 import os
@@ -26,12 +36,15 @@ import tools
 ID_FACTOR = 8                  # 100fps -> 12.5fps
 ID_FPS = FPS / ID_FACTOR
 ID_BANDS = 12
-ID_WIN_S = 8.0
+ID_WIN_S = 3.0
 ID_RATES = np.round(np.arange(0.91, 1.0901, 0.03), 2)
 ID_SCORE_MIN = 0.15
 ID_MARGIN_MIN = 0.05
-ID_CONFIRM = 3
-ID_AGREE_S = 0.6
+ID_CONFIRM = 2
+ID_SPAN_S = 1.0                # the agreeing scans span at least this long
+ID_AGREE_S = 0.35
+ID_CAND_SCORE = 0.18           # a single scan shown as a candidate
+ID_CAND_MARGIN = 0.07
 GAP = 24                       # silent frames between songs
 BLOCK_N = 32768                # FFT size per block
 
@@ -140,6 +153,16 @@ class Identifier:
         self.current = None     # {"id", "pos", "rate", "t", "score"}
         self.last_seen = 0.0
 
+    def candidate(self):
+        """The song the last scan heard, not confirmed yet, when it is
+        clear enough to offer (a song other than the confirmed one)."""
+        p = self.pending
+        if not p or (self.current and self.current["id"] == p["id"]):
+            return None
+        if p["score"] < ID_CAND_SCORE or p["margin"] < ID_CAND_MARGIN:
+            return None
+        return p
+
     def set_ref(self, vid, feats):
         """Keep only the coarse form: the full features of hundreds of
         songs would take a gigabyte; the matcher loads one from the cache
@@ -176,10 +199,10 @@ class Identifier:
         vid = idx.ids[s]
         p = self.pending
         if p and p["id"] == vid and abs(pos - (p["pos"] + p["rate"] * (t - p["t"]))) < ID_AGREE_S:
-            p.update(pos=pos, rate=rate, t=t, hits=p["hits"] + 1, score=score)
+            p.update(pos=pos, rate=rate, t=t, hits=p["hits"] + 1, score=score, margin=max(p["margin"], margin))
         else:
-            p = self.pending = {"id": vid, "pos": pos, "rate": rate, "t": t, "hits": 1, "score": score}
-        if p["hits"] >= ID_CONFIRM:
+            p = self.pending = {"id": vid, "pos": pos, "rate": rate, "t": t, "t0": t, "hits": 1, "score": score, "margin": margin}
+        if p["hits"] >= ID_CONFIRM and t - p["t0"] >= ID_SPAN_S:
             self.current = {"id": vid, "pos": pos, "rate": rate, "t": t, "score": score}
             self.last_seen = t
         elif self.current and self.current["id"] == vid:

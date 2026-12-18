@@ -44,8 +44,9 @@ WebSocket ws://127.0.0.1:8765 (JSON, field `type`)
   bridge -> console
     pool {items:[{id,title,state,code}], done, total, ready}
     pool-error {code, msg}
-    detect {id, title, pos, rate, score} | detect {id: null}
-        pos: MV seconds of what is heard now; sent about every second
+    detect {id, title, pos, rate, score, cand} | detect {id: null}
+      cand: heard in one scan only (offered at once, not confirmed yet)
+        pos: MV seconds of what is heard now; sent about every half second
     console -> bridge (Shazam, docs/shazam-study.md)
     shazam {deck|null, req}       name the song heard from now on
     shazam-auto {on}              ask Shazam by itself when the pool
@@ -86,7 +87,7 @@ import numpy as np
 
 from features import extract, last_frame_lag, resample, SR, FPS
 from matcher import Matcher
-from pool import Identifier, Pool
+from pool import Identifier, Pool, ID_WIN_S
 import firewall
 import mdns
 import native
@@ -95,12 +96,12 @@ import shazam
 import tempo
 import tools
 
-BRIDGE_VERSION = "0.6.5"
+BRIDGE_VERSION = "0.6.6"
 
 SPAN_S = 14.0         # audio kept for feature extraction
 LIVE_S = 12.0         # features handed to the matcher
 TICK_S = 0.2          # matcher update interval
-DETECT_S = 1.0        # pool identification interval
+DETECT_S = 0.5        # pool identification interval (longer when a scan takes longer)
 POOL_FETCH_GAP_S = 2.0      # between two real downloads of the pool
 POOL_RATE_WAIT_S = 600.0    # YouTube rate limit: wait this long
 SILENCE_RMS = 0.004   # below this (about -48 dBFS) the DJ counts as silent
@@ -413,21 +414,36 @@ class Bridge:
             await self.send_pool(force=not any(v["state"] == "pending" for v in self.pool.items.values()))
 
     async def detect_loop(self):
+        took = 0.0
         while True:
-            await asyncio.sleep(DETECT_S)
-            if not self.detect_on or self.samples_t is None or len(self.samples) < int(8 * SR):
+            # every 0.5s; a large pool whose scan takes longer is scanned
+            # back to back with a little room for the rest of the bridge
+            await asyncio.sleep(max(0.05, DETECT_S - took, 0.2 * took))
+            if not self.detect_on or self.samples_t is None or len(self.samples) < int((ID_WIN_S + 1.0) * SR):
                 if self.detected is not None and not self.detect_on:
                     self.detected = None
                     await self.broadcast({"type": "detect", "id": None})
                 continue
             if self.silent_since is not None:
                 continue
+            t0 = time.monotonic()
             try:
-                cur = await asyncio.to_thread(self._detect_step)
+                cur, cand = await asyncio.to_thread(self._detect_step)
             except Exception as e:
                 print(f"[lipsync] detect error: {e}")
                 continue
-            if cur:
+            took = time.monotonic() - t0
+            if cand:
+                # heard once, clearly: offered at once (the console marks
+                # it 候補); the confirmed song, if any, stays known here
+                title = (self.pool.items.get(cand["id"]) or {}).get("title", "")
+                now = time.monotonic()
+                await self.broadcast({"type": "detect", "id": cand["id"], "title": title, "cand": True,
+                                      "pos": round(float(cand["pos"] + cand["rate"] * (now - cand["t"])), 3),
+                                      "rate": round(float(cand["rate"]), 3), "score": round(float(cand["score"]), 3)})
+                if not cur:
+                    self.detected = None
+            elif cur:
                 title = (self.pool.items.get(cur["id"]) or {}).get("title", "")
                 now = time.monotonic()
                 await self.broadcast({"type": "detect", "id": cur["id"], "title": title,
@@ -440,9 +456,11 @@ class Bridge:
 
     def _detect_step(self):
         self.ident.rebuild_if_needed()
-        span = self.samples
-        feats = extract(span)[-int(LIVE_S * FPS):]
-        return self.ident.step(feats, self.samples_t - last_frame_lag(len(span)))
+        # only what the identifier looks at (plus the features' context)
+        span = self.samples[-int((ID_WIN_S + 1.5) * SR):]
+        feats = extract(span)
+        cur = self.ident.step(feats, self.samples_t - last_frame_lag(len(span)))
+        return cur, self.ident.candidate()
 
     # ---------- Shazam ----------
     def _shazam_msg(self, res, deck=None, req=None, auto=False):
