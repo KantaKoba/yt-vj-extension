@@ -40,9 +40,11 @@ WebSocket ws://127.0.0.1:8765 (JSON, field `type`)
   console -> bridge
     pool-list | pool-add {items:[{id,title}]} | pool-add-playlist {url}
     pool-set {items:[{id,title}]}   make the pool exactly this list
-    pool-remove {id} | pool-retry | detect {on}
+    pool-remove {id} | pool-retry | pool-reanalyze {id} or {all: true} | detect {on}
   bridge -> console
-    pool {items:[{id,title,state,code}], done, total, ready}
+    pool {items:[{id,title,state,code,fp,fpBusy,redo}], done, total, ready, fp}
+      fp: the song has fingerprints (else found the band-energy way);
+      fpBusy: being fetched again (for them, or redo); redo: re-analysis asked
     pool-error {code, msg}
     detect {id, title, pos, rate, score, cand} | detect {id: null}
       cand: heard in one scan only (offered at once, not confirmed yet)
@@ -96,7 +98,7 @@ import shazam
 import tempo
 import tools
 
-BRIDGE_VERSION = "0.6.7"
+BRIDGE_VERSION = "0.6.8"
 
 SPAN_S = 14.0         # audio kept for feature extraction
 LIVE_S = 12.0         # features handed to the matcher
@@ -260,6 +262,7 @@ class Bridge:
         self.fw_msg = None
         self.firewall = firewall
         self.title_fn = tools.video_title
+        self.fp_failed = set()     # pool songs whose fingerprints could not be made
 
     # ---------- audio ----------
     def push_samples(self, block, t=None):
@@ -442,9 +445,21 @@ class Bridge:
         await self.broadcast({"type": "status", "msg": f"pool: {len(pairs)} videos from the playlist"})
 
     async def pool_worker(self):
-        """Analyse pool songs one at a time (cached ones load at once)."""
+        """Analyse pool songs one at a time (cached ones load at once).
+        When none is waiting, songs analysed before 0.6.8 (features
+        only) are fetched again, one at a time, for their fingerprints."""
         while True:
             pending = [k for k, v in self.pool.items.items() if v["state"] == "pending"]
+            backfill = redo = False
+            if not pending:
+                # re-analysis asked by the VJ: the song keeps working from
+                # its current analysis until the new one replaces it
+                pending = [k for k, v in self.pool.items.items() if v["state"] == "ready" and v.get("redo")]
+                redo = backfill = bool(pending)
+            if not pending:
+                pending = [k for k, v in self.pool.items.items()
+                           if v["state"] == "ready" and not v.get("fp") and k not in self.fp_failed]
+                backfill = True
             if not pending:
                 await asyncio.sleep(0.5)
                 continue
@@ -453,17 +468,34 @@ class Bridge:
                 continue
             vid = pending[0]
             item = self.pool.items[vid]
-            item["state"] = "loading"
+            if not backfill:
+                item["state"] = "loading"
+            item["fpBusy"] = backfill
             await self.send_pool(force=False)
-            fetched = not tools.is_cached(vid)
+            fetched = not tools.is_cached(vid) or backfill
             try:
-                feats = await asyncio.to_thread(tools.fetch_reference, vid)
+                feats = await asyncio.to_thread(tools.fetch_reference, vid, print, backfill, redo)
                 item["state"], item["code"] = "ready", None
                 self.refs[vid] = {"state": "ready"}
                 self.ident.set_ref(vid, feats)
                 del feats
+                prints = await asyncio.to_thread(tools.load_prints, vid)
+                if prints is not None:
+                    self.ident.set_prints(vid, prints)
+                item["fp"] = prints is not None
+                if backfill and prints is None:
+                    self.fp_failed.add(vid)
             except tools.RefError as e:
-                if e.code == "rate":
+                if backfill:
+                    # the song still works from its features: note it and
+                    # go on (a rate limit pauses like any download)
+                    if e.code == "rate":
+                        self.pool_pause_until = time.monotonic() + POOL_RATE_WAIT_S
+                        print(f"[lipsync] YouTube rate limit: pausing pool analysis for {POOL_RATE_WAIT_S:.0f}s")
+                    else:
+                        self.fp_failed.add(vid)
+                        print(f"[lipsync] pool {vid}: fingerprints not made ({e.code}): {e}")
+                elif e.code == "rate":
                     # YouTube is throttling the burst: wait, then go on
                     # with this same song (not a failure of the song).
                     item["state"], item["code"] = "pending", "rate"
@@ -474,8 +506,13 @@ class Bridge:
                     print(f"[lipsync] pool {vid} failed ({e.code}): {e}")
             except Exception as e:
                 import traceback
-                item["state"], item["code"], item["msg"] = "error", "other", f"{type(e).__name__}: {e}"[-200:]
+                if backfill:
+                    self.fp_failed.add(vid)
+                else:
+                    item["state"], item["code"], item["msg"] = "error", "other", f"{type(e).__name__}: {e}"[-200:]
                 print(f"[lipsync] pool {vid} failed: {traceback.format_exc()}")
+            item["fpBusy"] = False
+            item["redo"] = False
             if fetched:
                 await asyncio.sleep(POOL_FETCH_GAP_S)  # pace real downloads
             await self.send_pool(force=not any(v["state"] == "pending" for v in self.pool.items.values()))
@@ -486,7 +523,9 @@ class Bridge:
             # every 0.5s; a large pool whose scan takes longer is scanned
             # back to back with a little room for the rest of the bridge
             await asyncio.sleep(max(0.05, DETECT_S - took, 0.2 * took))
-            if not self.detect_on or self.samples_t is None or len(self.samples) < int((ID_WIN_S + 1.0) * SR):
+            # (fingerprints answer from 1.5s of sound; the band-energy
+            # scan waits for its own window by itself)
+            if not self.detect_on or self.samples_t is None or len(self.samples) < int(1.6 * SR):
                 if self.detected is not None and not self.detect_on:
                     self.detected = None
                     await self.broadcast({"type": "detect", "id": None})
@@ -523,10 +562,11 @@ class Bridge:
 
     def _detect_step(self):
         self.ident.rebuild_if_needed()
+        self.ident.rebuild_prints_if_needed()
         # only what the identifier looks at (plus the features' context)
         span = self.samples[-int((ID_WIN_S + 1.5) * SR):]
         feats = extract(span)
-        cur = self.ident.step(feats, self.samples_t - last_frame_lag(len(span)))
+        cur = self.ident.step(feats, self.samples_t - last_frame_lag(len(span)), audio=span)
         return cur, self.ident.candidate()
 
     # ---------- Shazam ----------
@@ -865,6 +905,22 @@ class Bridge:
                 elif t == "pool-remove" and m.get("id"):
                     self.pool.remove(m["id"])
                     self.ident.drop(m["id"])
+                    asyncio.create_task(self.send_pool())
+                elif t == "pool-reanalyze":
+                    # analyse again from YouTube (features and fingerprints):
+                    # one song, or every song. A usable song stays usable
+                    # meanwhile; a failed one is simply tried again.
+                    ids = list(self.pool.items) if m.get("all") else [m.get("id")]
+                    for vid in ids:
+                        it = self.pool.items.get(vid)
+                        if not it:
+                            continue
+                        self.fp_failed.discard(vid)
+                        if it["state"] == "ready":
+                            it["redo"] = True
+                        elif it["state"] != "loading":
+                            it.update(state="pending", code=None, msg=None)
+                    print(f"[lipsync] pool: analysing {len(ids)} song(s) again")
                     asyncio.create_task(self.send_pool())
                 elif t == "pool-retry":
                     for v in self.pool.items.values():

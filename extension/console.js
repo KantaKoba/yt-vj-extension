@@ -1055,7 +1055,10 @@ const POOL_STATE = { ready: "解析済み", loading: "解析中…", pending: "�
 function poolShow(m) {
   poolItems = m.items || [];
   setTxt($("#poolCount"), `${m.ready || 0}/${m.total || 0}`);
-  setTxt($("#poolProgress"), (m.total ? `解析 ${m.done}/${m.total}（使える曲 ${m.ready}）` : "まだ空です")
+  // bridge 0.6.8+: fingerprints (fast identification); songs analysed
+  // before are fetched again for them in the background
+  const fpNote = m.fp != null && m.ready ? ` · 指紋 ${m.fp}/${m.ready}${m.fp < m.ready ? "（作成中）" : ""}` : "";
+  setTxt($("#poolProgress"), (m.total ? `解析 ${m.done}/${m.total}（使える曲 ${m.ready}）${fpNote}` : "まだ空です")
     + (m.paused > 0 ? ` · YouTube の制限で一時停止中（あと${Math.ceil(m.paused / 60)}分、自動で再開）` : ""));
   const box = $("#poolList");
   box.innerHTML = "";
@@ -1063,14 +1066,16 @@ function poolShow(m) {
     const div = document.createElement("div");
     div.className = "pool-item";
     div.dataset.id = it.id;
-    div.innerHTML = `<img class="thumb" loading="lazy" alt=""><div class="meta"><div class="t"></div><div class="st"></div></div><button data-rm title="プールから外す">×</button>`;
+    div.innerHTML = `<img class="thumb" loading="lazy" alt=""><div class="meta"><div class="t"></div><div class="st"></div></div><button data-re title="この曲を YouTube から解析し直す（指紋も作り直す）">↻</button><button data-rm title="プールから外す">×</button>`;
     div.querySelector(".thumb").src = "https://i.ytimg.com/vi/" + encodeURIComponent(it.id) + "/mqdefault.jpg";
     div.querySelector(".t").textContent = it.title || it.id;
     const st = div.querySelector(".st");
-    st.textContent = (POOL_STATE[it.state] || it.state) + (it.code && (it.state === "error" || it.code === "rate") ? "：" + (LS_REF_ERR[it.code] || it.code) : "");
+    st.textContent = (POOL_STATE[it.state] || it.state) + (it.code && (it.state === "error" || it.code === "rate") ? "：" + (LS_REF_ERR[it.code] || it.code) : "")
+      + (it.state !== "ready" ? "" : it.redo ? (it.fpBusy ? "（再解析中…）" : "（再解析待ち）") : it.fp === false ? (it.fpBusy ? "（指紋を作成中…）" : "（指紋なし）") : "");
     st.classList.add(it.state);
     if (it.msg) st.title = it.msg;   // the exact reason, on hover
     div.querySelector("[data-rm]").onclick = () => lsSend({ type: "pool-remove", id: it.id });
+    div.querySelector("[data-re]").onclick = () => lsSend({ type: "pool-reanalyze", id: it.id });
     box.appendChild(div);
   });
   poolFilter();
@@ -1364,6 +1369,7 @@ $("#poolAddBtn").onclick = () => {
 $("#poolUrl").addEventListener("keydown", e => { if (e.key === "Enter") $("#poolAddBtn").click(); });
 $("#detectBtn").onclick = () => lsSend({ type: "detect", on: !detectOn });
 $("#poolRetry").onclick = () => lsSend({ type: "pool-retry" });
+holdToFire($("#poolReanalyzeAll"), () => { lsSend({ type: "pool-reanalyze", all: true }); setTxt($("#poolMsg"), "全曲を順に解析し直します（終わるまで、各曲は今の解析のまま使えます）"); });
 $("#poolAddPins").onclick = () => poolAdd(history.filter(h => h.pinned).map(h => ({ id: h.id, title: h.title || "" })));
 function poolExportJson() { return JSON.stringify({ app: "yt-vj", kind: "pool", items: poolItems.map(it => ({ id: it.id, title: it.title || "" })) }, null, 1); }
 $("#poolExport").onclick = () => {

@@ -22,6 +22,16 @@ cuts and 8s crossfades): 3s and 2 scans confirm a hard cut in 3.5s
 (median; was 11s) with no wrong song; 2.5s confirmed wrong songs. The
 first scan's answer, when it clears a stricter score, is offered at once
 as a candidate (about 2.5-3s).
+
+Fingerprints (bridge 0.6.8, fingerprint.py): songs analysed with their
+fingerprints are looked for by those first, in 1.5s, 2s and 3s windows
+at once; a hard cut is then offered after 1.0s and confirmed after 2.0s
+(16 real MVs, 60 mixes; no wrong song). A song confirmed and still the
+loudest does not hide the next one coming in: the next one is judged
+against the other songs only (safe with fingerprints, where a song not
+playing gathers about 5 agreeing landmarks; with the band-energy
+correlation this confirmed songs that were not playing). Songs without
+fingerprints are found the band-energy way as before.
 """
 import json
 import os
@@ -30,7 +40,8 @@ import time
 
 import numpy as np
 
-from features import FPS, CENTER_S, znorm
+from features import FPS, CENTER_S, SR, znorm
+import fingerprint
 import tools
 
 ID_FACTOR = 8                  # 100fps -> 12.5fps
@@ -45,6 +56,11 @@ ID_SPAN_S = 1.0                # the agreeing scans span at least this long
 ID_AGREE_S = 0.35
 ID_CAND_SCORE = 0.18           # a single scan shown as a candidate
 ID_CAND_MARGIN = 0.07
+FP_WINS = (1.5, 2.0, 3.0)      # fingerprint windows, shortest first
+FP_CMIN3 = 10                  # agreeing landmarks needed in 3s (in
+FP_FLOOR = 5                   #   proportion for shorter, at least 5)
+FP_RATIO = 2.5                 # ... and this many times the next song's
+FP_REBUILD_S = 5.0             # rebuild the index at most this often
 GAP = 24                       # silent frames between songs
 BLOCK_N = 32768                # FFT size per block
 
@@ -152,6 +168,10 @@ class Identifier:
         self.pending = None
         self.current = None     # {"id", "pos", "rate", "t", "score"}
         self.last_seen = 0.0
+        self.prints = {}        # id -> (hashes, times)
+        self.fp_index = fingerprint.FpIndex({})
+        self.fp_dirty = False
+        self._fp_built = 0.0
 
     def candidate(self):
         """The song the last scan heard, not confirmed yet, when it is
@@ -159,8 +179,10 @@ class Identifier:
         p = self.pending
         if not p or (self.current and self.current["id"] == p["id"]):
             return None
-        if p["score"] < ID_CAND_SCORE or p["margin"] < ID_CAND_MARGIN:
+        if not p.get("fp") and (p["score"] < ID_CAND_SCORE or p["margin"] < ID_CAND_MARGIN):
             return None
+        if not p.get("fp") and p["id"] in self.prints:
+            return None    # its fingerprints would have said so: a single band-energy scan is not offered
         return p
 
     def set_ref(self, vid, feats):
@@ -172,10 +194,17 @@ class Identifier:
             self.refs[vid] = c
             self.dirty = True
 
+    def set_prints(self, vid, prints):
+        with self.lock:
+            self.prints[vid] = prints
+            self.fp_dirty = True
+
     def drop(self, vid):
         with self.lock:
             if self.refs.pop(vid, None) is not None:
                 self.dirty = True
+            if self.prints.pop(vid, None) is not None:
+                self.fp_dirty = True
 
     def rebuild_if_needed(self):
         with self.lock:
@@ -185,23 +214,63 @@ class Identifier:
             self.dirty = False
         self.index = Index(refs)  # swapped in whole: scans use a snapshot
 
-    def step(self, live_feats, t):
-        """One scan at time t (the newest frame's time). Returns the
+    def rebuild_prints_if_needed(self, now=None):
+        now = time.monotonic() if now is None else now
+        with self.lock:
+            if not self.fp_dirty or (len(self.fp_index.ids) and now - self._fp_built < FP_REBUILD_S):
+                return
+            prints = dict(self.prints)
+            self.fp_dirty = False
+        self.fp_index = fingerprint.FpIndex(prints)
+        self._fp_built = now
+
+    def _fp_scan(self, audio, t):
+        """The fingerprint answer (id, pos, rate, score) or None; keeps the
+        confirmed song alive while it is still heard."""
+        fx = self.fp_index
+        for w in FP_WINS:
+            x = audio[-int(w * SR):]
+            if len(x) < int(w * SR * 0.9):
+                continue
+            cmin = max(FP_FLOOR, round(FP_CMIN3 * w / 3))
+            v = fx.votes(x)
+            if v and self.current and fx.ids[v[0][0]] == self.current["id"]:
+                k, (c, r, off) = v[0]
+                if c >= cmin:
+                    self.current.update(pos=fx.end_pos(r, off, len(x)), rate=r, t=t)
+                    self.last_seen = t
+                v = v[1:]          # look for the song coming in beside it
+            if v and v[0][1][0] >= cmin and v[0][1][0] >= FP_RATIO * max(v[1][1][0] if len(v) > 1 else 0, 1):
+                k, (c, r, off) = v[0]
+                return fx.ids[k], fx.end_pos(r, off, len(x)), r, min(0.99, c / 40.0)
+        return None
+
+    def step(self, live_feats, t, audio=None):
+        """One scan at time t (the newest frame's time); `audio` (16kHz,
+        ending at the same moment) for the fingerprints. Returns the
         confirmed detection or None."""
-        idx = self.index
-        res = idx.scan(live_feats)
-        if res is None or res[3] < ID_SCORE_MIN or res[4] < ID_MARGIN_MIN:
-            self.pending = None
-            if self.current and t - self.last_seen > 12.0:
-                self.current = None
-            return self.current
-        s, pos, rate, score, margin = res
-        vid = idx.ids[s]
+        fp = None
+        if audio is not None and len(self.fp_index.ids):
+            fp = self._fp_scan(audio, t)
+        if fp is not None:
+            vid, pos, rate, score = fp
+            margin = 1.0
+        else:
+            idx = self.index
+            res = idx.scan(live_feats)
+            if res is None or res[3] < ID_SCORE_MIN or res[4] < ID_MARGIN_MIN:
+                self.pending = None
+                if self.current and t - self.last_seen > 12.0:
+                    self.current = None
+                return self.current
+            s, pos, rate, score, margin = res
+            vid = idx.ids[s]
         p = self.pending
         if p and p["id"] == vid and abs(pos - (p["pos"] + p["rate"] * (t - p["t"]))) < ID_AGREE_S:
             p.update(pos=pos, rate=rate, t=t, hits=p["hits"] + 1, score=score, margin=max(p["margin"], margin))
         else:
             p = self.pending = {"id": vid, "pos": pos, "rate": rate, "t": t, "t0": t, "hits": 1, "score": score, "margin": margin}
+        p["fp"] = fp is not None
         if p["hits"] >= ID_CONFIRM and t - p["t0"] >= ID_SPAN_S:
             self.current = {"id": vid, "pos": pos, "rate": rate, "t": t, "score": score}
             self.last_seen = t
@@ -273,8 +342,10 @@ class Pool:
             self.save()
 
     def summary(self, paused_s=0):
-        items = [{"id": k, "title": v["title"], "state": v["state"], "code": v["code"], "msg": v.get("msg")} for k, v in self.items.items()]
+        items = [{"id": k, "title": v["title"], "state": v["state"], "code": v["code"], "msg": v.get("msg"),
+                  "fp": bool(v.get("fp")), "fpBusy": bool(v.get("fpBusy")), "redo": bool(v.get("redo"))} for k, v in self.items.items()]
         done = sum(1 for v in self.items.values() if v["state"] in ("ready", "error"))
         return {"type": "pool", "items": items, "done": done, "total": len(items),
                 "ready": sum(1 for v in self.items.values() if v["state"] == "ready"),
+                "fp": sum(1 for v in self.items.values() if v["state"] == "ready" and v.get("fp")),
                 "paused": int(paused_s)}

@@ -846,6 +846,28 @@ check("pool list shows titles, states and progress", await page.evaluate(() => {
     && items[2].querySelector(".st").textContent.includes("年齢制限") && document.querySelector("#poolCount").textContent === "1/3"
     && document.querySelector("#poolProgress").textContent.includes("2/3");
 }));
+// bridge 0.6.8: fingerprints. Progress counts them; a song without them
+// says so (or that it is being fetched again); ↻ re-analyses one song,
+// a long press on 全曲を再解析 every song.
+{
+  bridgeSend({ type: "pool", items: [{ id: "aaaaaaaaaaa", title: "Song A", state: "ready", fp: true }, { id: "bbbbbbbbbbb", title: "Song B", state: "ready", fp: false },
+    { id: "ccccccccccc", title: "Song C", state: "ready", fp: false, fpBusy: true }, { id: "ddddddddddd", title: "Song D", state: "ready", fp: true, redo: true }], done: 4, total: 4, ready: 4, fp: 2 });
+  await sleep(200);
+  bridgeIn.length = 0;
+  const fpv = await page.evaluate(async () => {
+    const st = id => document.querySelector(`#poolList .pool-item[data-id="${id}"] .st`)?.textContent;
+    const r = { prog: document.querySelector("#poolProgress").textContent, a: st("aaaaaaaaaaa"), b: st("bbbbbbbbbbb"), c: st("ccccccccccc"), d: st("ddddddddddd") };
+    document.querySelector('#poolList .pool-item[data-id="bbbbbbbbbbb"] [data-re]')?.click();
+    const all = document.querySelector("#poolReanalyzeAll");
+    if (all) { all.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })); await new Promise(z => setTimeout(z, 900)); all.dispatchEvent(new PointerEvent("pointerup", { bubbles: true })); }
+    return r;
+  });
+  await sleep(200);
+  const one = bridgeIn.some(m => m.type === "pool-reanalyze" && m.id === "bbbbbbbbbbb"), all = bridgeIn.some(m => m.type === "pool-reanalyze" && m.all === true);
+  check("pool: fingerprints counted, and a song without them (or being re-analysed) says so", fpv.prog.includes("指紋 2/4") && fpv.a === "解析済み"
+    && fpv.b.includes("指紋なし") && fpv.c.includes("指紋を作成中") && fpv.d.includes("再解析待ち"), JSON.stringify(fpv));
+  check("pool: ↻ re-analyses one song, a long press on 全曲を再解析 every song", one && all, JSON.stringify(bridgeIn.filter(m => m.type === "pool-reanalyze")));
+}
 // Pool search (song / artist words or the id, any letter width), and the
 // drawer's head (with ×) stays in view while a long list scrolls.
 {
