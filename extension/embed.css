@@ -1,12 +1,20 @@
-/* Inside the YouTube embed (content script CSS): the player's own marks
-   never reach the VJ picture. After a skip, YouTube shows its loading
-   ring and the play / pause bezel in the centre; the big play button and
-   the "more videos" overlay appear when paused. The console and output
-   cover seeks with a still frame, but these marks can outlast it. */
+/* Inside the YouTube embed (content script CSS): only the picture (and
+   the captions, when the VJ turns them on) reaches the VJ screen.
+   After a skip YouTube draws marks in the centre (the loading ring, the
+   play / pause bezel, newer seek overlays); the class names change with
+   YouTube's player versions, so instead of naming each mark, everything
+   the player lays over the video is hidden. The ad state is read from
+   the player's own classes, which this does not touch. */
+.html5-video-player > :not(.html5-video-container):not(.ytp-caption-window-container),
 .ytp-spinner,
 .ytp-bezel,
 .ytp-bezel-text-wrapper,
 .ytp-large-play-button,
 .ytp-pause-overlay {
   display: none !important;
+}
+/* the player's own dimming of the picture while it loads or pauses */
+.html5-video-player .html5-main-video {
+  opacity: 1 !important;
+  filter: none !important;
 }

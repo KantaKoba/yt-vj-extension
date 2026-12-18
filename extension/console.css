@@ -267,6 +267,7 @@ button.hold.holding::after{width:100%;transition:width .6s linear}
 .warnText{color:var(--warn);min-height:12px;white-space:normal}
 #poolDrawer.online #poolOffline{display:none}
 .pool-item{display:flex;gap:8px;align-items:center;border-top:1px dashed var(--line);padding:6px 0}
+.pool-item[hidden]{display:none}
 .pool-item .thumb{width:64px;height:36px;object-fit:cover;background:#000;border:1px solid var(--line-hi);flex:0 0 64px}
 .pool-item .meta{flex:1;min-width:0}
 .pool-item .t{font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -286,6 +287,12 @@ button.hold.holding::after{width:100%;transition:width .6s linear}
 .detBtns button.live{border-color:var(--accent);color:var(--accent)}
 .detBtns button.airdeck{opacity:.5}
 .hist-head{display:flex;gap:6px;align-items:center;padding-bottom:8px;border-bottom:1px solid var(--line)}
+/* the drawer's head (title, ×, the pool's search) stays at the top while
+   the list scrolls, so the drawer can be closed from anywhere in it */
+.drawerTop{position:sticky;top:-14px;z-index:3;margin:-14px -14px 8px;padding:14px 14px 8px;background:var(--panel)}
+#poolSearch{width:100%;box-sizing:border-box;margin-top:8px;background:#000;color:#fff;border:1px solid var(--line-hi);border-radius:var(--r);padding:7px 8px;font-size:13px}
+#poolHits{display:block;margin-top:4px}
+#poolHits:empty{display:none}
 .hist-head span{flex:1;font-family:var(--font-micro);font-size:11px;letter-spacing:.2em;color:var(--muted)}
 .hist-item{display:flex;gap:8px;align-items:flex-start;border-top:1px dashed var(--line);padding:9px 0}
 .hist-item:first-child{border-top:0}

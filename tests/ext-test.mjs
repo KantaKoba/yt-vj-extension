@@ -495,6 +495,18 @@ check("output hides a bypassed layer", op === "1/visible 0/hidden", op);
     const v = getComputedStyle(e).display; e.remove(); return v;
   }));
   check("embed: YouTube's spinner, bezel, big play button and pause overlay are hidden", hid.every(v => v === "none"), hid.join(","));
+  // Whatever YouTube names its marks: everything the player lays over the
+  // video is hidden, the video and the captions stay.
+  const lay = await outFrame.evaluate(() => {
+    const p = document.createElement("div"); p.className = "html5-video-player";
+    p.innerHTML = '<div class="html5-video-container"><video class="html5-main-video"></video></div><div class="ytp-caption-window-container"></div><div class="ytp-some-new-seek-mark-2026"></div><div class="ytp-cued-thumbnail-overlay"></div>';
+    document.body.appendChild(p);
+    const d = s => getComputedStyle(p.querySelector(s)).display;
+    const r = { video: d(".html5-video-container"), cc: d(".ytp-caption-window-container"), mark: d(".ytp-some-new-seek-mark-2026"), thumb: d(".ytp-cued-thumbnail-overlay") };
+    p.remove(); return r;
+  });
+  check("embed: any overlay the player puts over the video is hidden (the video and captions are not)",
+    lay.video !== "none" && lay.cc !== "none" && lay.mark === "none" && lay.thumb === "none", JSON.stringify(lay));
 }
 
 // Pipeline speed-up (pipeline-speedup-proposal-2026-12-18): the embed URL
@@ -834,6 +846,36 @@ check("pool list shows titles, states and progress", await page.evaluate(() => {
     && items[2].querySelector(".st").textContent.includes("年齢制限") && document.querySelector("#poolCount").textContent === "1/3"
     && document.querySelector("#poolProgress").textContent.includes("2/3");
 }));
+// Pool search (song / artist words or the id, any letter width), and the
+// drawer's head (with ×) stays in view while a long list scrolls.
+{
+  const many = Array.from({ length: 60 }, (_, k) => ({ id: "p" + String(k).padStart(10, "0"), title: k === 41 ? "ＹＯＡＳＯＢＩ「アイドル」 Official" : `Song ${k} / Artist`, state: "ready" }));
+  bridgeSend({ type: "pool", items: many, done: 60, total: 60, ready: 60 });
+  await sleep(200);
+  const srch = await page.evaluate(async () => {
+    const box = document.querySelector("#poolSearch");
+    if (!box) return null;
+    const shown = () => [...document.querySelectorAll("#poolList .pool-item")].filter(d => !d.hidden).map(d => d.querySelector(".t").textContent);
+    box.value = "yoasobi アイドル"; box.dispatchEvent(new Event("input"));
+    const a = shown(), hits = document.querySelector("#poolHits").textContent;
+    box.value = "p0000000007"; box.dispatchEvent(new Event("input"));
+    const b = shown();
+    box.value = ""; box.dispatchEvent(new Event("input"));
+    const c = shown().length;
+    const dr = document.querySelector("#poolDrawer");
+    dr.scrollTop = dr.scrollHeight;
+    await new Promise(r => setTimeout(r, 100));
+    const x = document.querySelector("#poolClose").getBoundingClientRect();
+    const visible = x.top >= 0 && x.bottom <= innerHeight && document.elementFromPoint(x.left + x.width / 2, x.top + x.height / 2) === document.querySelector("#poolClose");
+    dr.scrollTop = 0;
+    return { a, hits, b, c, scrolled: dr.scrollHeight > dr.clientHeight, visible };
+  });
+  check("pool search: words of the title (any letter width) or the id", !!srch && srch.a.length === 1 && srch.a[0].includes("アイドル") && srch.hits.startsWith("1件")
+    && srch.b.length === 1 && srch.c === 60, JSON.stringify(srch));
+  check("pool drawer: × stays in view (and clickable) when the list is scrolled down", !!srch && srch.scrolled && srch.visible, JSON.stringify(srch));
+  bridgeSend({ type: "pool", items: [{ id: "aaaaaaaaaaa", title: "Song A", state: "ready" }, { id: "bbbbbbbbbbb", title: "Song B", state: "loading" }, { id: "eeeeeeeeeee", title: "Song E", state: "error", code: "age" }], done: 2, total: 3, ready: 1 });
+  await sleep(200);
+}
 await tfill("#poolUrl", "https://www.youtube.com/playlist?list=PLmockPlaylist");
 await tclick("#poolAddBtn");
 await tfill("#poolUrl", "https://youtu.be/fffffffffff");

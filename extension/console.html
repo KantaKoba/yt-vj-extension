@@ -163,7 +163,10 @@
     <div id="decks"></div>
   </section>
   <aside id="poolDrawer" class="drawer">
-    <div class="hist-head"><span>プール（曲の特定用）</span><span id="poolCount" class="micro"></span><button id="poolClose">×</button></div>
+    <div class="drawerTop">
+      <div class="hist-head"><span>プール（曲の特定用）</span><span id="poolCount" class="micro"></span><button id="poolClose" title="閉じる">×</button></div>
+      <input id="poolSearch" type="search" placeholder="プールを検索（曲名・アーティスト・ID）" autocomplete="off"><span id="poolHits" class="micro"></span>
+    </div>
     <p id="poolOffline" class="hint">LipSync ブリッジ（start-lipsync-bridge.bat）を起動すると使えます。</p>
     <div class="poolRow"><input id="poolUrl" type="text" placeholder="再生リスト・動画の URL、または JSON（ファイルはここへドロップ）"><button id="poolAddBtn">追加</button></div>
     <div class="poolRow"><button id="detectBtn" title="マイクの音をプールと照合して、今の曲の候補を出す">自動検出 OFF</button><button id="shazamAutoBtn" class="active" title="プールで特定できない曲を、Shazam で自動的に調べて候補を出す（ネットが必要。読み込みは → D1〜D4 を押したときだけ）">Shazam 自動 ON</button><span id="poolProgress" class="micro"></span></div>
@@ -172,7 +175,9 @@
     <div id="poolList"></div>
   </aside>
   <aside id="historyDrawer">
-    <div class="hist-head"><span>ロード履歴</span><button id="histClear" title="ピン留め以外を削除">全削除</button><button id="histClose">×</button></div>
+    <div class="drawerTop">
+      <div class="hist-head"><span>ロード履歴</span><button id="histClear" title="ピン留め以外を削除">全削除</button><button id="histClose" title="閉じる">×</button></div>
+    </div>
     <div id="historyList"></div>
   </aside>
 </main>

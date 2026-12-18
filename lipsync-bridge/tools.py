@@ -8,6 +8,7 @@ user's own responsibility under YouTube's terms (see README).
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -245,6 +246,26 @@ def parse_playlist_json(info):
         if vid and len(vid) == 11:
             out.append((vid, (e.get("title") or "").strip()))
     return out
+
+
+def title_missing(title, video_id=""):
+    """A pool title that is not a title: empty, the id, or a link (songs
+    added by URL or from a list that had no names)."""
+    t = (title or "").strip()
+    return not t or t == video_id or bool(re.search(r"https?://|youtu\.?be|watch\?v=", t, re.I))
+
+
+def video_title(video_id, timeout=6):
+    """The video's title from YouTube's oEmbed (small and quick; no
+    yt-dlp, no download). None when it cannot be had."""
+    import urllib.parse
+    import urllib.request
+    url = "https://www.youtube.com/oembed?format=json&url=" + urllib.parse.quote(f"https://www.youtube.com/watch?v={video_id}", safe="")
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"}), timeout=timeout) as r:
+            return (json.loads(r.read().decode("utf-8")).get("title") or "").strip() or None
+    except Exception:
+        return None
 
 
 def fetch_reference(video_id, log=print):

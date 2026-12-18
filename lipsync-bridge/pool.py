@@ -239,7 +239,7 @@ class Pool:
         n = 0
         for vid, title in pairs:
             if vid in self.items:
-                if title and not self.items[vid]["title"]:
+                if title and tools.title_missing(self.items[vid]["title"], vid) and not tools.title_missing(title, vid):
                     self.items[vid]["title"] = title
                 continue
             self.items[vid] = {"title": title or "", "state": "pending", "code": None, "added": time.time()}

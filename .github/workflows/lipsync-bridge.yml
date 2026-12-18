@@ -54,6 +54,7 @@ jobs:
           python -B test_tempo.py
           python -B test_phone.py
           python -B test_library.py
+          python -B test_watch.py
 
       - name: Build
         run: |

@@ -1073,7 +1073,24 @@ function poolShow(m) {
     div.querySelector("[data-rm]").onclick = () => lsSend({ type: "pool-remove", id: it.id });
     box.appendChild(div);
   });
+  poolFilter();
 }
+// Search the pool: words in the title (song / artist) or the video id;
+// every word must match, letter width and case do not matter.
+function poolNorm(s) { return String(s || "").normalize("NFKC").toLowerCase(); }
+function poolFilter() {
+  const words = poolNorm($("#poolSearch").value).split(/\s+/).filter(Boolean);
+  let n = 0;
+  $("#poolList").querySelectorAll(".pool-item").forEach(div => {
+    const it = poolItems.find(x => x.id === div.dataset.id) || {};
+    const hay = poolNorm((it.title || "") + " " + it.id);
+    const show = words.every(w => hay.includes(w));
+    div.hidden = !show;
+    if (show) n++;
+  });
+  setTxt($("#poolHits"), words.length ? `${n}件 / ${poolItems.length}曲` : "");
+}
+$("#poolSearch").addEventListener("input", poolFilter);
 function poolAdd(items) { if (items.length) lsSend({ type: "pool-add", items }); }
 function detectBtnShow() {
   const b = $("#detectBtn");
