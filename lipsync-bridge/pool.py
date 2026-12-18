@@ -23,6 +23,11 @@ cuts and 8s crossfades): 3s and 2 scans confirm a hard cut in 3.5s
 first scan's answer, when it clears a stricter score, is offered at once
 as a candidate (about 2.5-3s).
 
+At scale (bridge 0.6.9; ~1100 songs simulated with decoys): band energy
+named songs for music not in the pool; songs with fingerprints are now
+found by them only, and band energy (for songs still without them) only
+confirms, with stricter rules, and offers no candidates.
+
 Fingerprints (bridge 0.6.8, fingerprint.py): songs analysed with their
 fingerprints are looked for by those first, in 1.5s, 2s and 3s windows
 at once; a hard cut is then offered after 1.0s and confirmed after 2.0s
@@ -49,13 +54,18 @@ ID_FPS = FPS / ID_FACTOR
 ID_BANDS = 12
 ID_WIN_S = 3.0
 ID_RATES = np.round(np.arange(0.91, 1.0901, 0.03), 2)
-ID_SCORE_MIN = 0.15
-ID_MARGIN_MIN = 0.05
-ID_CONFIRM = 2
-ID_SPAN_S = 1.0                # the agreeing scans span at least this long
+# Band energy (songs without fingerprints). Measured at a pool of ~500
+# songs (2026-12-18, docs/claude-spec-v2-log.md, 2000曲で誤検出): with
+# 0.15 / 0.05 / 2 scans over 1s, music not in the pool was confirmed as
+# some song in 1 run of 16 and offered as a candidate in 7 (at 150 songs:
+# 2 and 16). With these, none; a hard cut then takes 5s. No candidates.
+ID_SCORE_MIN = 0.20
+ID_MARGIN_MIN = 0.08
+ID_CONFIRM = 3
+ID_SPAN_S = 2.0                # the agreeing scans span at least this long
+FP_CONFIRM = 2                 # fingerprints: 2 scans over 1s (no wrong
+FP_SPAN_S = 1.0                #   song at ~1100 songs, in or out of the pool)
 ID_AGREE_S = 0.35
-ID_CAND_SCORE = 0.18           # a single scan shown as a candidate
-ID_CAND_MARGIN = 0.07
 FP_WINS = (1.5, 2.0, 3.0)      # fingerprint windows, shortest first
 FP_CMIN3 = 10                  # agreeing landmarks needed in 3s (in
 FP_FLOOR = 5                   #   proportion for shorter, at least 5)
@@ -179,10 +189,10 @@ class Identifier:
         p = self.pending
         if not p or (self.current and self.current["id"] == p["id"]):
             return None
-        if not p.get("fp") and (p["score"] < ID_CAND_SCORE or p["margin"] < ID_CAND_MARGIN):
+        if not p.get("fp"):
+            # a single band-energy scan is never offered: at a large pool
+            # it named some song for music not in the pool in most runs
             return None
-        if not p.get("fp") and p["id"] in self.prints:
-            return None    # its fingerprints would have said so: a single band-energy scan is not offered
         return p
 
     def set_ref(self, vid, feats):
@@ -210,7 +220,11 @@ class Identifier:
         with self.lock:
             if not self.dirty:
                 return
-            refs = dict(self.refs)
+            # songs found by their fingerprints are left out: at a pool of
+            # ~1200 songs the band-energy scan confirmed some song for
+            # music not in the pool in 15 runs of 16 (fingerprints: none)
+            fp = set(self.fp_index.ids)
+            refs = {k: v for k, v in self.refs.items() if k not in fp}
             self.dirty = False
         self.index = Index(refs)  # swapped in whole: scans use a snapshot
 
@@ -223,6 +237,8 @@ class Identifier:
             self.fp_dirty = False
         self.fp_index = fingerprint.FpIndex(prints)
         self._fp_built = now
+        with self.lock:
+            self.dirty = True       # the band-energy index leaves these songs out
 
     def _fp_scan(self, audio, t):
         """The fingerprint answer (id, pos, rate, score) or None; keeps the
@@ -271,7 +287,8 @@ class Identifier:
         else:
             p = self.pending = {"id": vid, "pos": pos, "rate": rate, "t": t, "t0": t, "hits": 1, "score": score, "margin": margin}
         p["fp"] = fp is not None
-        if p["hits"] >= ID_CONFIRM and t - p["t0"] >= ID_SPAN_S:
+        need, span = (FP_CONFIRM, FP_SPAN_S) if p["fp"] else (ID_CONFIRM, ID_SPAN_S)
+        if p["hits"] >= need and t - p["t0"] >= span:
             self.current = {"id": vid, "pos": pos, "rate": rate, "t": t, "score": score, "fp": p["fp"]}
             self.last_seen = t
         elif self.current and self.current["id"] == vid:

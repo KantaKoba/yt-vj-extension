@@ -8,8 +8,10 @@ the bridge does. Scenarios:
   3. the DJ switches songs: the detection follows
   4. scale: one scan over a 300-song pool stays well under a second
   6. speed (2026-12-18): after a hard cut to another pool song, stepped
-     every 0.5s as the bridge now does, the new song is offered as a
-     candidate and confirmed within 5s (the 8s window needed about 10s)
+     every 0.5s as the bridge now does, the new song is confirmed within
+     5s (the 8s window needed about 10s). Replaced in 0.6.9: it was also
+     offered as a candidate within 4s; band energy no longer offers
+     candidates (at a large pool they named songs for music not in it)
   7. fingerprints (bridge 0.6.8): with the songs' fingerprints, a hard cut
      at x1.04 is offered within 1.5s and confirmed within 2.5s at the
      right position; unrelated audio names nothing; in a crossfade the
@@ -108,6 +110,7 @@ def scenario_fast(songs, ident):
     b, truth = dj_stream(songs["song0000003"], [(0.0, 20.0, 0.97)], 12.0)
     dj = np.concatenate([a, b])
     cand = conf = None
+    offered = 0
     t = 4.0
     while t <= 22.0:
         end = int(t * SR)
@@ -115,6 +118,8 @@ def scenario_fast(songs, ident):
         tf = t - last_frame_lag(len(span))
         cur = ident.step(extract(span), tf)
         c = ident.candidate()
+        if c:
+            offered += 1
         if t > 10.0:
             if cand is None and (c and c["id"] == "song0000003" or cur and cur["id"] == "song0000003"):
                 cand = t - 10.0
@@ -122,7 +127,8 @@ def scenario_fast(songs, ident):
                 conf = (t - 10.0, cur["pos"], truth(tf - 10.0))
         t += 0.5
     print(f"  after the cut: candidate at +{cand}s, confirmed at +{conf and conf[0]}s (pos {conf and round(conf[1], 2)}, truth {conf and round(conf[2], 2)})")
-    assert cand is not None and cand <= 4.0 and conf and conf[0] <= 5.0 and abs(conf[1] - conf[2]) < 0.3
+    assert conf and conf[0] <= 5.0 and abs(conf[1] - conf[2]) < 0.3
+    assert offered == 0, f"band energy offered {offered} candidates"
 
 
 def dense_song(seconds, seed):
@@ -187,6 +193,18 @@ def scenario_fingerprints(_songs):
     got4 = next((dt for dt, cur, c in seen if cur and cur["id"] == "song0000004"), None)
     print(f"  fingerprints, 8s crossfade: song 1 confirmed before {had1}, song 4 confirmed +{got4}s into the fade")
     assert had1 and got4 is not None and got4 <= 6.0
+    # 0.6.9: a song with fingerprints is left out of the band-energy scan
+    # (band energy named songs for music not in a large pool)
+    both = Identifier()
+    for k, (vid, a) in enumerate(songs.items()):
+        both.set_ref(vid, extract(a))
+        if k < 4:
+            both.set_prints(vid, fingerprint.song_prints(a))
+    both.rebuild_prints_if_needed()
+    both.rebuild_if_needed()
+    left = sorted(both.index.ids)
+    print(f"  band-energy scan covers only the songs without fingerprints: {left}")
+    assert left == sorted(list(songs)[4:])
 
 
 def scenario_pool_list():
