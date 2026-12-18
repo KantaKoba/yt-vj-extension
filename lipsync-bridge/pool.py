@@ -272,7 +272,7 @@ class Identifier:
             p = self.pending = {"id": vid, "pos": pos, "rate": rate, "t": t, "t0": t, "hits": 1, "score": score, "margin": margin}
         p["fp"] = fp is not None
         if p["hits"] >= ID_CONFIRM and t - p["t0"] >= ID_SPAN_S:
-            self.current = {"id": vid, "pos": pos, "rate": rate, "t": t, "score": score}
+            self.current = {"id": vid, "pos": pos, "rate": rate, "t": t, "score": score, "fp": p["fp"]}
             self.last_seen = t
         elif self.current and self.current["id"] == vid:
             self.current.update(pos=pos, rate=rate, t=t, score=score)

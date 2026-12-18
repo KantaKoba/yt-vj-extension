@@ -48,6 +48,7 @@ WebSocket ws://127.0.0.1:8765 (JSON, field `type`)
     pool-error {code, msg}
     detect {id, title, pos, rate, score, cand} | detect {id: null}
       cand: heard in one scan only (offered at once, not confirmed yet)
+      fp: found by the song's fingerprints (else by band energy)
         pos: MV seconds of what is heard now; sent about every half second
     console -> bridge (Shazam, docs/shazam-study.md)
     shazam {deck|null, req}       name the song heard from now on
@@ -544,7 +545,7 @@ class Bridge:
                 # it 候補); the confirmed song, if any, stays known here
                 title = (self.pool.items.get(cand["id"]) or {}).get("title", "")
                 now = time.monotonic()
-                await self.broadcast({"type": "detect", "id": cand["id"], "title": title, "cand": True,
+                await self.broadcast({"type": "detect", "id": cand["id"], "title": title, "cand": True, "fp": bool(cand.get("fp")),
                                       "pos": round(float(cand["pos"] + cand["rate"] * (now - cand["t"])), 3),
                                       "rate": round(float(cand["rate"]), 3), "score": round(float(cand["score"]), 3)})
                 if not cur:
@@ -552,7 +553,7 @@ class Bridge:
             elif cur:
                 title = (self.pool.items.get(cur["id"]) or {}).get("title", "")
                 now = time.monotonic()
-                await self.broadcast({"type": "detect", "id": cur["id"], "title": title,
+                await self.broadcast({"type": "detect", "id": cur["id"], "title": title, "fp": bool(cur.get("fp")),
                                       "pos": round(float(cur["pos"] + cur["rate"] * (now - cur["t"])), 3),
                                       "rate": round(float(cur["rate"]), 3), "score": round(float(cur["score"]), 3)})
                 self.detected = cur["id"]

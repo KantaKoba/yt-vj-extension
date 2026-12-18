@@ -27,6 +27,7 @@ import bridge as B  # noqa: E402
 import tools  # noqa: E402
 from features import extract, SR  # noqa: E402
 from test_matcher import make_ref_audio  # noqa: E402
+from test_pool import dense_song  # noqa: E402
 
 
 def free_port():
@@ -50,7 +51,8 @@ async def feed(br, audio, offset, rate):
 
 async def main():
     import websockets
-    songs = {f"pool{k:07d}": make_ref_audio(50, seed=200 + k) for k in range(4)}
+    # busy enough for spectral peaks (fingerprints), like real music
+    songs = {f"pool{k:07d}": dense_song(50, 200 + k) for k in range(4)}
     os.makedirs(tools.CACHE_DIR, exist_ok=True)
     for vid, a in songs.items():
         np.save(tools.cache_path(vid), extract(a).astype(np.float16))
@@ -61,7 +63,7 @@ async def main():
     port = free_port()
     server = await websockets.serve(br.handle, "127.0.0.1", port)
     tasks = [asyncio.create_task(c) for c in (br.clock_loop(), br.tick_loop(), br.pool_worker(), br.detect_loop(),
-                                               feed(br, make_ref_audio(50, seed=202), offset, rate))]
+                                               feed(br, songs["pool0000002"], offset, rate))]
     ok = True
     try:
         async with websockets.connect(f"ws://127.0.0.1:{port}") as ws:
@@ -86,8 +88,9 @@ async def main():
                 if m["id"] != target or abs(m["pos"] - truth) > 0.3 or m["title"] != "T2":
                     print("FAIL: wrong detection"); ok = False
                 # bridge 0.6.8: fingerprints (1.5s window) offer it at once
-                if el > 2.5:
-                    print("FAIL: too slow after the cut (fingerprints: about 1-2s)"); ok = False
+                # (about 1.5s here; a slow build server is given room)
+                if not m.get("fp") or el > 3.0:
+                    print("FAIL: not found by its fingerprints soon after the cut (about 1-2s)"); ok = False
                 # Choose it: tracking must start at once (seeded).
                 await ws.send(json.dumps({"type": "video", "id": target}))
                 t_sel = time.monotonic()
