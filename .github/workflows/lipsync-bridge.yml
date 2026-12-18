@@ -44,16 +44,17 @@ jobs:
       - name: Tests (no network, no audio device)
         run: |
           $env:YTVJ_NATIVE_DIR = "$env:RUNNER_TEMP\nmh"
-          python -B test_matcher.py
-          python -B test_pool.py
-          python -B test_bridge.py
-          python -B test_bridge_pool.py
-          python -B test_native.py
-          python -B test_decode.py
-          python -B test_shazam.py
-          python -B test_tempo.py
-          python -B test_phone.py
-          python -B test_library.py
+          # every test runs; any failure fails the step (PowerShell does
+          # not stop on a program's exit code by itself: until 2026-12-18
+          # only the last test's result counted)
+          $failed = @()
+          foreach ($t in @("test_matcher.py", "test_pool.py", "test_bridge.py", "test_bridge_pool.py", "test_native.py",
+                           "test_decode.py", "test_shazam.py", "test_tempo.py", "test_phone.py", "test_library.py", "test_watch.py")) {
+            Write-Host "== $t"
+            python -B $t
+            if ($LASTEXITCODE -ne 0) { $failed += $t }
+          }
+          if ($failed.Count -gt 0) { Write-Host "FAILED: $($failed -join ', ')"; exit 1 }
 
       - name: Build
         run: |

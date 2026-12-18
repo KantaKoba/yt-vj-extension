@@ -8,6 +8,7 @@ user's own responsibility under YouTube's terms (see README).
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -106,6 +107,37 @@ def cache_path(video_id):
     return os.path.join(CACHE_DIR, f"{video_id}.v{FEAT_VERSION}.npy")
 
 
+def prints_path(video_id):
+    """The song's fingerprints (fingerprint.py), next to its features."""
+    import fingerprint
+    return os.path.join(CACHE_DIR, f"{video_id}.fp{fingerprint.VERSION}.npz")
+
+
+def has_prints(video_id):
+    return os.path.exists(prints_path(video_id))
+
+
+def load_prints(video_id):
+    """(hashes, times) or None."""
+    try:
+        with np.load(prints_path(video_id)) as z:
+            return z["h"].astype(np.int32), z["t"].astype(np.uint16)
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def save_prints(video_id, audio16):
+    import fingerprint
+    h, t = fingerprint.song_prints(audio16)
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    tmp = prints_path(video_id) + ".tmp.npz"
+    np.savez(tmp, h=h, t=t)
+    os.replace(tmp, prints_path(video_id))
+    return h, t
+
+
+
+
 def prune_cache(keep=()):
     """Drop the least recently used references beyond the limits. Ids in
     `keep` (the pool) are never dropped; pool.json is left alone."""
@@ -114,11 +146,13 @@ def prune_cache(keep=()):
     except FileNotFoundError:
         return
     keep = {cache_path(i) for i in keep}
+    import fingerprint
+    fp_end = f".fp{fingerprint.VERSION}.npz"
     # leftovers of interrupted runs or of older feature versions
     for f in files:
         if os.path.basename(f) == "pool.json":
             continue
-        if not f.endswith(f".v{FEAT_VERSION}.npy"):
+        if not (f.endswith(f".v{FEAT_VERSION}.npy") or (f.endswith(fp_end) and not f.endswith(".tmp" + fp_end))):
             try:
                 os.remove(f)
             except OSError:
@@ -131,6 +165,10 @@ def prune_cache(keep=()):
         if k >= CACHE_MAX_FILES or total > CACHE_MAX_BYTES:
             try:
                 os.remove(f)
+            except OSError:
+                pass
+            try:   # its fingerprints go with it
+                os.remove(f[:-len(f".v{FEAT_VERSION}.npy")] + fp_end)
             except OSError:
                 pass
 
@@ -247,10 +285,34 @@ def parse_playlist_json(info):
     return out
 
 
-def fetch_reference(video_id, log=print):
-    """Return reference features for a YouTube video id (cached)."""
+def title_missing(title, video_id=""):
+    """A pool title that is not a title: empty, the id, or a link (songs
+    added by URL or from a list that had no names)."""
+    t = (title or "").strip()
+    return not t or t == video_id or bool(re.search(r"https?://|youtu\.?be|watch\?v=", t, re.I))
+
+
+def video_title(video_id, timeout=6):
+    """The video's title from YouTube's oEmbed (small and quick; no
+    yt-dlp, no download). None when it cannot be had."""
+    import urllib.parse
+    import urllib.request
+    url = "https://www.youtube.com/oembed?format=json&url=" + urllib.parse.quote(f"https://www.youtube.com/watch?v={video_id}", safe="")
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"}), timeout=timeout) as r:
+            return (json.loads(r.read().decode("utf-8")).get("title") or "").strip() or None
+    except Exception:
+        return None
+
+
+def fetch_reference(video_id, log=print, need_prints=False, force=False):
+    """Return reference features for a YouTube video id (cached). Every
+    download also leaves the song's fingerprints; with need_prints a
+    song cached without them (analysed before 0.6.8) is fetched again;
+    with force it is fetched again anyway (re-analysis: the old cache is
+    replaced only when the new one is made)."""
     cp = cache_path(video_id)
-    if os.path.exists(cp):
+    if not force and os.path.exists(cp) and (not need_prints or has_prints(video_id)):
         os.utime(cp)  # keep recently used references
         return np.load(cp).astype(np.float32)
     os.makedirs(CACHE_DIR, exist_ok=True)
@@ -272,11 +334,17 @@ def fetch_reference(video_id, log=print):
         files = [os.path.join(td, f) for f in os.listdir(td)]
         if not files:
             raise RefError("other", "yt-dlp produced no file")
-        feats = features_from_file(files[0])
+        audio = decode_to_16k_mono(files[0])
+        feats = extract(audio)
         # the temporary directory (with the audio) is deleted here
     if len(feats) < 500:
         raise RefError("other", "reference too short or silent")
     np.save(cp, feats.astype(np.float16))
+    try:
+        save_prints(video_id, audio)
+    except Exception as e:      # the features alone still work
+        log(f"[lipsync] fingerprints failed for {video_id}: {e}")
+    del audio
     prune_cache(POOL_KEEP)
     log(f"[lipsync] reference cached: {video_id} ({len(feats)} frames)")
     return feats
@@ -285,6 +353,8 @@ def fetch_reference(video_id, log=print):
 def reference_from_local_file(video_id, path):
     """Cache reference features from a local audio file (tests / offline)."""
     os.makedirs(CACHE_DIR, exist_ok=True)
-    feats = features_from_file(path)
+    audio = decode_to_16k_mono(path)
+    feats = extract(audio)
     np.save(cache_path(video_id), feats.astype(np.float16))
+    save_prints(video_id, audio)
     return feats

@@ -10,6 +10,10 @@ the bridge does. Scenarios:
   6. speed (2026-12-18): after a hard cut to another pool song, stepped
      every 0.5s as the bridge now does, the new song is offered as a
      candidate and confirmed within 5s (the 8s window needed about 10s)
+  7. fingerprints (bridge 0.6.8): with the songs' fingerprints, a hard cut
+     at x1.04 is offered within 1.5s and confirmed within 2.5s at the
+     right position; unrelated audio names nothing; in a crossfade the
+     incoming song is found while the outgoing one is still confirmed
   5. pool list: add / dedupe / remove / persist; playlist JSON parsing
 Run: python -B test_pool.py
 """
@@ -121,6 +125,70 @@ def scenario_fast(songs, ident):
     assert cand is not None and cand <= 4.0 and conf and conf[0] <= 5.0 and abs(conf[1] - conf[2]) < 0.3
 
 
+def dense_song(seconds, seed):
+    """Synthetic music busy enough for spectral peaks (make_ref_audio has
+    about 7 tones a second; real music gives far more peaks)."""
+    rng = np.random.default_rng(seed)
+    n = int(seconds * SR)
+    t = np.arange(n) / SR
+    a = np.zeros(n, dtype=np.float32)
+    for _ in range(int(seconds * 40)):
+        s0 = rng.uniform(0, seconds - 0.3)
+        d = rng.uniform(0.05, 0.25)
+        f = float(np.exp(rng.uniform(np.log(150), np.log(3400))))
+        i0, i1 = int(s0 * SR), int((s0 + d) * SR)
+        a[i0:i1] += (0.3 * np.hanning(i1 - i0) * np.sin(2 * np.pi * f * t[i0:i1])).astype(np.float32)
+    return a
+
+
+def scenario_fingerprints(_songs):
+    import fingerprint
+    songs = {f"song{k:07d}": dense_song(40, 300 + k) for k in range(6)}
+    ident = Identifier()
+    # fingerprints only: what they do alone (the band-energy scan is not
+    # made for this noise-like synthetic music)
+    for vid, a in songs.items():
+        ident.set_prints(vid, fingerprint.song_prints(a))
+    ident.rebuild_if_needed()
+    ident.rebuild_prints_if_needed()
+
+    def stepper(dj, t0, t1, mark):
+        out = []
+        t = t0
+        while t <= t1:
+            end = int(t * SR)
+            span = dj[max(0, end - int(4.5 * SR)):end]
+            tf = t - last_frame_lag(len(span))
+            cur = ident.step(extract(span), tf, audio=span)
+            out.append((t - mark, cur, ident.candidate()))
+            t += 0.5
+        return out
+    a = dj_stream(songs["song0000002"], [(0.0, 5.0, 1.0)], 10.0)[0]
+    b, truth = dj_stream(songs["song0000003"], [(0.0, 20.0, 1.04)], 10.0)
+    seen = stepper(np.concatenate([a, b]), 4.0, 18.0, 10.0)
+    cand = next((dt for dt, cur, c in seen if dt > 0 and ((c and c["id"] == "song0000003") or (cur and cur["id"] == "song0000003"))), None)
+    conf = next(((dt, cur) for dt, cur, c in seen if dt > 0 and cur and cur["id"] == "song0000003"), None)
+    print(f"  fingerprints, hard cut x1.04: candidate +{cand}s, confirmed +{conf and conf[0]}s"
+          f" (pos {conf and round(conf[1]['pos'], 2)}, truth {conf and round(truth(conf[1]['t'] - 10.0), 2)})")
+    assert cand is not None and cand <= 1.5 and conf and conf[0] <= 2.5 and abs(conf[1]["pos"] - truth(conf[1]["t"] - 10.0)) < 0.3
+    ident.pending = ident.current = None
+    other = dj_stream(make_ref_audio(30, seed=999), [(0.0, 2.0, 1.0)], 16.0)[0]
+    hits = [1 for _, cur, c in stepper(other, 3.0, 16.0, 0.0) if cur or c]
+    print(f"  fingerprints, unrelated audio: {len(hits)} detections")
+    assert not hits
+    # crossfade: song 1 confirmed; song 4 comes in under it over 8s
+    ident.pending = ident.current = None
+    x1 = dj_stream(songs["song0000001"], [(0.0, 5.0, 1.0)], 20.0)[0]
+    x4 = dj_stream(songs["song0000004"], [(0.0, 10.0, 1.0)], 20.0)[0]
+    w = np.clip((np.arange(len(x1)) / SR - 10.0) / 8.0, 0, 1).astype(np.float32)
+    mix = x1 * (1 - w) + x4 * w
+    seen = stepper(mix, 4.0, 20.0, 10.0)
+    had1 = any(cur and cur["id"] == "song0000001" for dt, cur, c in seen if dt <= 0)
+    got4 = next((dt for dt, cur, c in seen if cur and cur["id"] == "song0000004"), None)
+    print(f"  fingerprints, 8s crossfade: song 1 confirmed before {had1}, song 4 confirmed +{got4}s into the fade")
+    assert had1 and got4 is not None and got4 <= 6.0
+
+
 def scenario_pool_list():
     p = Pool()
     assert p.add([("aaaaaaaaaaa", "A"), ("bbbbbbbbbbb", "B"), ("aaaaaaaaaaa", "A again")]) == 2
@@ -157,6 +225,7 @@ def main():
         ("DJ switches songs", scenario_switch, (songs, ident)),
         ("scale: 500-song pool", scenario_scale, ()),
         ("speed: a hard cut is confirmed within 5s", scenario_fast, (songs, ident)),
+        ("fingerprints: hard cut, unrelated audio, crossfade", scenario_fingerprints, (songs,)),
         ("pool list and playlist parsing", scenario_pool_list, ()),
     ]:
         print(name)
