@@ -49,6 +49,9 @@ WebSocket ws://127.0.0.1:8765 (JSON, field `type`)
     detect {id, title, pos, rate, score, cand} | detect {id: null}
       cand: heard in one scan only (offered at once, not confirmed yet)
       fp: found by the song's fingerprints (else by band energy)
+    detect-stats {ms, p95, period, fp, band}   every 3s while detecting:
+      one scan's time (median / p95), the interval between scans, and
+      how many songs are found by fingerprints / by band energy
         pos: MV seconds of what is heard now; sent about every half second
     console -> bridge (Shazam, docs/shazam-study.md)
     shazam {deck|null, req}       name the song heard from now on
@@ -80,6 +83,7 @@ WebSocket ws://127.0.0.1:8765 (JSON, field `type`)
 """
 import argparse
 import asyncio
+import collections
 import json
 import os
 import sys
@@ -99,7 +103,7 @@ import shazam
 import tempo
 import tools
 
-BRIDGE_VERSION = "0.6.9"
+BRIDGE_VERSION = "0.6.10"
 
 SPAN_S = 14.0         # audio kept for feature extraction
 LIVE_S = 12.0         # features handed to the matcher
@@ -236,6 +240,8 @@ class Bridge:
         self.ident = Identifier()
         self.detect_on = False
         self.detected = None       # last broadcast detection id
+        self.scan_times = collections.deque(maxlen=60)
+        self._stats_sent = self._stats_logged = 0.0
         self._pool_sent = 0.0
         self.native = False        # started by Chrome (Native Messaging)
         self.native_open = False   # the Chrome pipe is still connected
@@ -540,6 +546,7 @@ class Bridge:
                 print(f"[lipsync] detect error: {e}")
                 continue
             took = time.monotonic() - t0
+            await self._scan_stats(took)
             if cand:
                 # heard once, clearly: offered at once (the console marks
                 # it 候補); the confirmed song, if any, stays known here
@@ -560,6 +567,28 @@ class Bridge:
             elif self.detected is not None:
                 self.detected = None
                 await self.broadcast({"type": "detect", "id": None})
+
+    async def _scan_stats(self, took):
+        """How long one identification scan takes on this PC, and how many
+        songs are found by fingerprints / by band energy: sent to the
+        console every 3s and logged every minute (proposal A, 2026-12-19:
+        the scan's cost sets how often it runs, so how soon a song is
+        found; it depends on the PC and on what else runs on it)."""
+        self.scan_times.append(took)
+        now = time.monotonic()
+        if now - self._stats_sent < 3.0:
+            return
+        self._stats_sent = now
+        ts = sorted(self.scan_times)
+        med, p95 = ts[len(ts) // 2], ts[min(len(ts) - 1, int(len(ts) * 0.95))]
+        msg = {"type": "detect-stats", "ms": round(med * 1000), "p95": round(p95 * 1000),
+               "period": round(max(DETECT_S, med + max(0.05, DETECT_S - med, 0.2 * med)) * 1000),
+               "fp": len(self.ident.fp_index.ids), "band": len(self.ident.index.ids)}
+        await self.broadcast(msg)
+        if now - self._stats_logged >= 60.0:
+            self._stats_logged = now
+            print(f"[lipsync] detect: scan {msg['ms']}ms (p95 {msg['p95']}ms), every {msg['period']}ms;"
+                  f" songs by fingerprints {msg['fp']}, by band energy {msg['band']}")
 
     def _detect_step(self):
         self.ident.rebuild_prints_if_needed()

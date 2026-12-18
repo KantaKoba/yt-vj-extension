@@ -126,6 +126,12 @@ class Index:
         for b0 in range(0, self.total, self.hop):
             seg = tl[b0:b0 + BLOCK_N]
             self.blocks.append((b0, len(seg), np.fft.rfft(seg, BLOCK_N, axis=0).astype(np.complex64)))
+        # all blocks' spectra in one array: one batched product and inverse
+        # FFT per rate instead of a Python loop over blocks (2026-12-19:
+        # 2000 songs, 506ms -> see docs/claude-spec-v2-log.md)
+        self.spec = np.stack([b[2] for b in self.blocks])
+        self.b0s = np.array([b[0] for b in self.blocks])
+        self.bns = np.array([b[1] for b in self.blocks])
 
     def scan(self, live_feats):
         """Best (song index, MV seconds of the newest frame, rate, score,
@@ -142,23 +148,32 @@ class Index:
             L = len(lr)
             fl = np.fft.rfft(lr[::-1], BLOCK_N, axis=0)
             scores = np.full(self.total, -1.0, dtype=np.float32)
-            for b0, n, fr in self.blocks:
-                conv = np.fft.irfft((fr * fl).sum(axis=1), BLOCK_N)
+            conv = np.fft.irfft(np.einsum("bfk,fk->bf", self.spec, fl.astype(np.complex64)), BLOCK_N, axis=1)
+            for j in range(len(self.blocks)):
                 # lag k (window start at b0+k) is valid while it fits the block
+                b0, n = int(self.b0s[j]), int(self.bns[j])
                 valid = min(self.hop, n - L + 1)
                 if valid > 0:
-                    scores[b0:b0 + valid] = conv[L - 1:L - 1 + valid] / (L * ID_BANDS)
+                    scores[b0:b0 + valid] = conv[j, L - 1:L - 1 + valid] / (L * ID_BANDS)
             # per song: window must start inside the song and fit in it
-            for s, (st, ln) in enumerate(zip(self.starts, self.lens)):
-                if ln < L:
-                    continue
-                seg = scores[st:st + ln - L + 1]
-                k = int(np.argmax(seg))
-                v = float(seg[k])
-                if v > song_best[s]:
-                    song_best[s] = v
-                    if best is None or v > best[0]:
-                        best = (v, s, k, float(r), L)
+            # (the maximum of each song's stretch at once, not song by song)
+            fit = self.lens >= L
+            if not fit.any():
+                continue
+            st, en = self.starts[fit], self.starts[fit] + self.lens[fit] - L + 1
+            bounds = np.ravel(np.column_stack([st, en]))
+            if bounds[-1] >= len(scores):
+                bounds = bounds[:-1]
+            mx = np.maximum.reduceat(scores, bounds)[0::2]
+            songs = np.nonzero(fit)[0]
+            better = mx > song_best[songs]
+            if better.any():
+                song_best[songs[better]] = mx[better]
+                j = int(np.argmax(np.where(better, mx, -np.inf)))
+                if best is None or mx[j] > best[0]:
+                    s = int(songs[j])
+                    k = int(np.argmax(scores[self.starts[s]:self.starts[s] + self.lens[s] - L + 1]))
+                    best = (float(mx[j]), s, k, float(r), L)
         if best is None:
             return None
         score, s, k, r, L = best

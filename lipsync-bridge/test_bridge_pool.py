@@ -69,13 +69,15 @@ async def main():
         async with websockets.connect(f"ws://127.0.0.1:{port}") as ws:
             await ws.send(json.dumps({"type": "pool-add", "items": [{"id": k, "title": "T" + k[-1]} for k in songs]}))
             await ws.send(json.dumps({"type": "detect", "on": True}))
-            pool_ready = det = pool_fp = None
+            pool_ready = det = pool_fp = stats = None
             t_end = time.monotonic() + 25
             while time.monotonic() < t_end and det is None:
                 m = json.loads(await asyncio.wait_for(ws.recv(), 5))
                 if m["type"] == "pool":
                     pool_ready = (m["ready"], m["total"])
                     pool_fp = m.get("fp")
+                elif m["type"] == "detect-stats":
+                    stats = m
                 elif m["type"] == "detect" and m.get("id"):
                     det = (time.monotonic() - br.feed_t0, m)
             print("pool:", pool_ready)
@@ -107,6 +109,15 @@ async def main():
                     print("FAIL: tracking did not start at once"); ok = False
             if pool_ready != (4, 4):
                 print("FAIL: pool not analysed"); ok = False
+            # 0.6.10: how identification runs on this PC (every 3s)
+            t_end = time.monotonic() + 8
+            while (stats is None or stats["fp"] != 4) and time.monotonic() < t_end:
+                m = json.loads(await asyncio.wait_for(ws.recv(), 5))
+                if m["type"] == "detect-stats":
+                    stats = m
+            print("detect stats:", stats)
+            if not stats or stats["fp"] != 4 or stats["band"] != 0 or not (0 < stats["ms"] <= stats["p95"]) or stats["period"] < 500:
+                print("FAIL: scan statistics not reported"); ok = False
             print("songs with fingerprints:", pool_fp)
             if pool_fp != 4:
                 print("FAIL: fingerprints not loaded from the cache"); ok = False

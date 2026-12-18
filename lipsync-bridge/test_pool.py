@@ -193,6 +193,15 @@ def scenario_fingerprints(_songs):
     got4 = next((dt for dt, cur, c in seen if cur and cur["id"] == "song0000004"), None)
     print(f"  fingerprints, 8s crossfade: song 1 confirmed before {had1}, song 4 confirmed +{got4}s into the fade")
     assert had1 and got4 is not None and got4 <= 6.0
+    # 0.6.10: landmarks shared by more than COMMON_CAP entries are left
+    # out of the index (they made most of the vote counting)
+    common = np.int32(123456)
+    crowd = {f"c{k:04d}": (np.full(3, common, dtype=np.int32), np.arange(3, dtype=np.uint16)) for k in range(fingerprint.COMMON_CAP // 3 + 1)}
+    crowd["rare"] = (np.array([7, 8, 9], dtype=np.int32), np.array([1, 2, 3], dtype=np.uint16))
+    ci = fingerprint.FpIndex(crowd)
+    print(f"  common landmarks left out of the index: {ci.dropped:.0%}, kept {sorted(set(ci.h.tolist()))}")
+    assert common not in set(ci.h.tolist()) and sorted(set(ci.h.tolist())) == [7, 8, 9]
+    assert len(fingerprint.HYPOTHESES) == 26
     # 0.6.9: a song with fingerprints is left out of the band-energy scan
     # (band energy named songs for music not in a large pool)
     both = Identifier()

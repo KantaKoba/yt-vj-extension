@@ -867,6 +867,7 @@ async function lsConnect() {
     else if (m.type === "shazam-progress") { if (m.req === shazamReq && shazamBusy) shzSay(`聞き取り中… ${m.sec}秒`); }
     else if (m.type === "shazam-state") { shazamAuto = !!m.on; shazamAutoBtnShow(); }
     else if (m.type === "phone-info") phoneShow(m);
+    else if (m.type === "detect-stats") detectStatsShow(m);
     else if (m.type === "detect-state") { detectOn = !!m.on; detectBtnShow(); if (!detectOn) detectShow({ id: null }); }
   };
   lsWs.onclose = () => {
@@ -1106,6 +1107,14 @@ function poolFilter() {
 }
 $("#poolNoFp").onclick = () => { $("#poolNoFp").classList.toggle("active"); poolFilter(); };
 $("#poolSearch").addEventListener("input", poolFilter);
+// How identification runs on this PC (bridge 0.6.10+): the scan's time
+// sets how often it runs, so how soon a song is found.
+function detectStatsShow(m) {
+  const slow = m.period > 800;
+  setTxt($("#detectStats"), `照合 1回 ${m.ms}ms（p95 ${m.p95}ms）・${(m.period / 1000).toFixed(1)}秒ごと`
+    + ` ・指紋で照合 ${m.fp}曲 / 帯域で照合 ${m.band}曲` + (slow ? "（照合が重い: 指紋のない曲が多いほど重くなる）" : ""));
+  $("#detectStats").classList.toggle("warnText", slow);
+}
 function poolAdd(items) { if (items.length) lsSend({ type: "pool-add", items }); }
 function detectBtnShow() {
   const b = $("#detectBtn");
