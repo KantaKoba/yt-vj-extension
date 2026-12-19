@@ -21,7 +21,8 @@ real MVs, a hard cut is offered after 1.0s and confirmed after 2.2s
 Storage per song: landmark hash (int32) and time (uint16, frames) for
 about 180 landmarks a second, ~250KB for 4 minutes, in the reference
 cache next to the features (tools.prints_path). In memory 8 bytes a
-landmark: about 175MB for 500 songs of 4 minutes. (A sparser setting,
+landmark: about 175MB for 500 songs of 4 minutes, about 520MB for 2000
+(after leaving out the most common landmarks, COMMON_CAP). (A sparser setting,
 20 peaks a second and 4 landmarks each, confirmed a hard cut only after
 3.0s instead of 2.0s.)
 """
@@ -40,6 +41,18 @@ FAN = 6                            # landmarks per anchor peak
 DT_MAX = 50                        # frames (0.8s)
 DF_MAX = 60                        # bins
 RATES = np.round(np.arange(0.92, 1.0801, 0.01), 2)
+# (tempo, frequency scale): resampled (pitch follows) on the 0.01 grid,
+# key lock on 0.02 (only times scale there: a 0.01 miss moves a landmark
+# by at most half a frame). 26 instead of 34 hypotheses: one scan 25%
+# faster, no change in what is found (2000 songs, 2026-12-19).
+HYPOTHESES = [(float(r), 1.0 / float(r)) for r in RATES] + [(float(r), 1.0) for r in RATES[::2]]
+# Landmarks shared by more than this many entries of the pool are left
+# out of the index: they say little about which song it is and made most
+# of the vote counting (2000 songs: 11% of the landmarks; one scan 40%
+# faster, no change in what is found).
+COMMON_CAP = 400
+OFF_SHIFT = 2048                   # offset bins (2 frames): -4096 .. +65535 frames
+OFF_SPAN = 32768 + OFF_SHIFT + 1
 VERSION = 1
 _WIN = np.hanning(N).astype(np.float32)
 
@@ -135,9 +148,15 @@ class FpIndex:
         ss = [np.full(len(h), k, dtype=sdt) for k, h in enumerate(hs)]
         h = np.concatenate(hs)
         o = np.argsort(h, kind="stable")
-        self.h = h[o]
-        self.s = np.concatenate(ss)[o]
-        self.t = np.concatenate(ts)[o]            # uint16 frames
+        h = h[o]
+        # runs of equal hashes in the sorted array: drop the long ones
+        starts = np.r_[0, np.nonzero(np.diff(h))[0] + 1]
+        runs = np.diff(np.r_[starts, len(h)])
+        keep = np.repeat(runs <= COMMON_CAP, runs)
+        self.dropped = float(1 - keep.mean()) if len(keep) else 0.0
+        self.h = h[keep]
+        self.s = np.concatenate(ss)[o][keep]
+        self.t = np.concatenate(ts)[o][keep]      # uint16 frames
 
     def votes(self, x16):
         """Per song, its best (count, rate, offset frames), strongest first,
@@ -149,28 +168,29 @@ class FpIndex:
         if len(t) < 4:
             return []
         per = {}
-        for r in RATES:
-            for fs in (1.0 / r, 1.0):
-                h, tq = landmarks(t, f, tscale=r, fscale=fs)
-                if not len(h):
-                    continue
-                lo = np.searchsorted(self.h, h, "left")
-                hi = np.searchsorted(self.h, h, "right")
-                cnt = hi - lo
-                tot = int(cnt.sum())
-                if not tot:
-                    continue
-                # the matching entries, without a Python loop per hash
-                start = np.repeat(lo - np.r_[0, np.cumsum(cnt)[:-1]], cnt)
-                idx = start + np.arange(tot)
-                off = self.t[idx].astype(np.float64) - np.repeat(tq, cnt)
-                key = self.s[idx].astype(np.int64) * 1_000_000 + np.round(off / 2).astype(np.int64) + 500_000
-                u, c = np.unique(key, return_counts=True)
-                top = np.argsort(-c)[:12]
-                for kk, cc in zip(u[top], c[top]):
-                    s = int(kk // 1_000_000)
-                    if cc > per.get(s, (0,))[0]:
-                        per[s] = (int(cc), float(r), float(((kk % 1_000_000) - 500_000) * 2))
+        for r, fs in HYPOTHESES:
+            h, tq = landmarks(t, f, tscale=r, fscale=fs)
+            if not len(h):
+                continue
+            lo = np.searchsorted(self.h, h, "left")
+            hi = np.searchsorted(self.h, h, "right")
+            cnt = hi - lo
+            tot = int(cnt.sum())
+            if not tot:
+                continue
+            # the matching entries, without a Python loop per hash
+            start = np.repeat(lo - np.r_[0, np.cumsum(cnt)[:-1]], cnt)
+            idx = start + np.arange(tot)
+            off = self.t[idx].astype(np.float32) - np.repeat(tq, cnt).astype(np.float32)
+            # song and offset bin in one int32 (sorting 32-bit keys is
+            # about twice as fast as 64-bit; offsets fit in 0..OFF_SPAN)
+            key = self.s[idx].astype(np.int32) * OFF_SPAN + (np.round(off / 2).astype(np.int32) + OFF_SHIFT)
+            u, c = np.unique(key, return_counts=True)
+            top = np.argpartition(-c, min(12, len(c) - 1))[:12] if len(c) > 12 else np.arange(len(c))
+            for kk, cc in zip(u[top], c[top]):
+                s = int(kk // OFF_SPAN)
+                if cc > per.get(s, (0,))[0]:
+                    per[s] = (int(cc), float(r), float(((kk % OFF_SPAN) - OFF_SHIFT) * 2))
         return sorted(per.items(), key=lambda x: -x[1][0])
 
     def end_pos(self, rate, off, n_samples):

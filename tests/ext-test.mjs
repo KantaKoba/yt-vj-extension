@@ -879,6 +879,18 @@ check("pool list shows titles, states and progress", await page.evaluate(() => {
     && JSON.stringify(fpv.onlyNoFp) === JSON.stringify(["bbbbbbbbbbb", "ccccccccccc"]), JSON.stringify(fpv));
   check("pool: ↻ re-analyses one song, a long press on 全曲を再解析 every song", one && all, JSON.stringify(bridgeIn.filter(m => m.type === "pool-reanalyze")));
 }
+// bridge 0.6.10: how identification runs on this PC (scan time, how
+// often, songs by fingerprints / band energy); a heavy scan is flagged.
+{
+  bridgeSend({ type: "detect-stats", ms: 120, p95: 180, period: 500, fp: 2400, band: 123 });
+  await sleep(150);
+  const s1 = await page.evaluate(() => { const e = document.querySelector("#detectStats"); return e ? { t: e.textContent, warn: e.classList.contains("warnText") } : null; });
+  bridgeSend({ type: "detect-stats", ms: 900, p95: 1300, period: 1080, fp: 100, band: 2423 });
+  await sleep(150);
+  const s2 = await page.evaluate(() => { const e = document.querySelector("#detectStats"); return e ? { t: e.textContent, warn: e.classList.contains("warnText") } : null; });
+  check("pool: identification's cost on this PC is shown (scan ms, interval, songs by fingerprints / band energy), heavy flagged",
+    !!s1 && s1.t.includes("120ms") && s1.t.includes("0.5秒ごと") && s1.t.includes("指紋で照合 2400曲") && !s1.warn && !!s2 && s2.warn && s2.t.includes("重い"), JSON.stringify({ s1, s2 }));
+}
 // Pool search (song / artist words or the id, any letter width), and the
 // drawer's head (with ×) stays in view while a long list scrolls.
 {
